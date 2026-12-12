@@ -275,10 +275,10 @@ def open_button(**kw):
     MINIAPP_BUTTON_TEXT and MINIAPP_BUTTON_STYLE (success = green, primary = blue, danger = red, none = plain).
     Colours need a recent Telegram app; older ones just show the plain button."""
     from telegram import InlineKeyboardButton
-    label = os.getenv("MINIAPP_BUTTON_TEXT", "").strip() or "🏏 Open Cricket Paradise"
+    label = os.getenv("MINIAPP_BUTTON_TEXT", "").strip() or "🏏 Open Match Centre"
     if os.getenv("MINIAPP_BUTTON_BOLD", "1").strip().lower() not in ("0", "false", "no"):
         label = bold_text(label)
-    style = os.getenv("MINIAPP_BUTTON_STYLE", "success").strip().lower()
+    style = os.getenv("MINIAPP_BUTTON_STYLE", "primary").strip().lower()
     if style not in ("success", "primary", "danger"):
         return InlineKeyboardButton(label, **kw)
     try:
@@ -658,7 +658,7 @@ async def _set_menu_button(ctx):
     except Exception:
         pass
     try:
-        await ctx.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("🏏 Cricket Paradise", WebAppInfo(url=CFG["url"])))
+        await ctx.bot.set_chat_menu_button(menu_button=MenuButtonWebApp("🏏 Match Centre", WebAppInfo(url=CFG["url"])))
     except Exception as e:
         log.warning("Could not set the menu button: %s", e)
 
