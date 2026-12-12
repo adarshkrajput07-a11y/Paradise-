@@ -129,7 +129,13 @@ ALIASES.update({
     "scorecard": "scorecard", "potm": "potm", "playerofthematch": "potm",
     # owner batting (/addfile ownerbat ...) and partnership milestones (/addfile partnership ...)
     "ownerbat": "owner_bat", "ownerbatting": "owner_bat", "ownerbatter": "owner_bat",
+    # one media pool per partnership milestone; "partnership" is the fallback used when a milestone has no file
     "partnership": "partnership", "pship": "partnership", "partnershipmedia": "partnership",
+    "partnership30": "partnership_30", "30partnership": "partnership_30", "pship30": "partnership_30",
+    "partnership50": "partnership_50", "50partnership": "partnership_50", "pship50": "partnership_50",
+    "partnership100": "partnership_100", "100partnership": "partnership_100", "pship100": "partnership_100",
+    "partnership150": "partnership_150", "150partnership": "partnership_150", "pship150": "partnership_150",
+    "partnership200": "partnership_200", "200partnership": "partnership_200", "pship200": "partnership_200",
     "usercard": "user_card",
     # Auction mode media (/addfile aucsold ...): welcome banner, registration, sets, intro video,
     # new-set banner, SOLD / UNSOLD GIFs, final GIF, default player picture
@@ -160,7 +166,8 @@ KEY_HELP = ("0-6, wicket, duck, hattrick, fifty, century, 150, 200, welcome, gro
             "aucbid, aucsold, aucunsold, auctrophy, aucplayer, tourwelcome, tourtable, tourlineup, "
             "tourstart, tourresult, toursuper, tourplayoffs, tourfinal, tourchampion, tourorange, "
             "tourpurple, tourmvp, tourrecords, bowlingsquad, battingsquad, striker, nonstriker, "
-            "both_batter, ownerbat, partnership")
+            "both_batter, ownerbat, partnership (fallback), partnership30, partnership50, partnership100, "
+            "partnership150, partnership200")
 MEDIA = STORE.load_json("media", {})  # {"run_4": ["video:<file_id>", "photo:<file_id>"], ...}
 # older saves hold one string per key; every key now holds a list of files
 MEDIA = {k: ([v] if isinstance(v, str) else list(v)) for k, v in MEDIA.items() if v}
@@ -274,7 +281,7 @@ async def solo_new_batter(ctx, g):
 
 
 # ---- partnerships (team matches): 30 / 50 / 100 / 150 / 200 runs ----
-PSHIP_MARKS = (30, 100, 95, 150, 200)
+PSHIP_MARKS = (30, 50, 100, 150, 200)
 PSHIP_QUOTES = [
     "Ek dusre ka saath, bowlers ke liye mushkil raat!",
     "A stand built on trust and quick running between the wickets!",
@@ -312,7 +319,8 @@ async def pship_announce(ctx, g, before: int):
                 if u in g.players:
                     r, b = ps["by"].get(u, (0, 0))
                     lines.append(f"🏏 {nm(g.players[u])} · <b>{r}</b> ({b}b)")
-            await say_media(ctx, g.chat_id, "partnership",
+            key = next((k for k in (f"partnership_{mark}", "partnership") if MEDIA.get(k)), f"partnership_{mark}")
+            await say_media(ctx, g.chat_id, key,
                             f"🤝 <b>{mark}-RUN PARTNERSHIP!</b>\n{LINE}\n{quote_block(random.choice(PSHIP_QUOTES))}"
                             + "\n".join(lines) + f"\n🤝 <b>{ps['runs']}</b> runs off <b>{ps['balls']}</b> balls\n"
                             f"📊 {score_line(g)}")
