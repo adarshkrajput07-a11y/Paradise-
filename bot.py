@@ -17,7 +17,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Optional
 
-from styled_buttons import Btn
+from styled_buttons import Btn as _PlainBtn
 try:  # Player of the Match picture (potm_image.py + potm_template.png)
     from potm_image import make_potm_image
 except Exception:  # pragma: no cover
@@ -30,6 +30,23 @@ except Exception as _e:  # pragma: no cover
     make_solo_arena_image, solo_arena_image, _ARENA_IMPORT_ERR = None, None, repr(_e)
 from telegram import InlineKeyboardMarkup, InlineKeyboardMarkup as Markup, InlineKeyboardButton
 from telegram import Update
+from telegram.ext import ExtBot
+from telegram.request import HTTPXRequest
+
+
+# ---------- fancy font (Unicode bold letters; commands, links and code are left as they are) ----------
+_FONT = {ord(c): 0x1D5D4 + i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ")}
+_FONT.update({ord(c): 0x1D5EE + i for i, c in enumerate("abcdefghijklmnopqrstuvwxyz")})
+_FONT.update({ord(c): 0x1D7EC + i for i, c in enumerate("0123456789")})
+_PROTECT_RE = re.compile(r"(<a\b.*?</a>|<code\b.*?</code>|<pre\b.*?</pre>|<[^>]+>|&#?\w+;|https?://\S+|(?<![\w<])[/@]\w+(?:@\w+)?)", re.S)
+
+
+def fancy(text: str) -> str:
+    return "".join(p if i % 2 else p.translate(_FONT) for i, p in enumerate(_PROTECT_RE.split(text)))
+
+
+def Btn(text, *args, **kwargs):
+    return _PlainBtn(fancy(text), *args, **kwargs)
 from telegram.constants import ChatType, ParseMode
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 from telegram.ext import (Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler,
@@ -189,34 +206,34 @@ RUN_ICON = {0: '⚫', 1: '👟', 2: '👟', 3: '👟', 4: '🚀', 5: '✨', 6: '
 # =====================================================================
 #                COMMENTARY  ·  quotes used in match messages
 # =====================================================================
-RUN_QUOTES = {0: ['Tight line, nothing to hit.', 'Defended solidly.'], 1: ['Worked away for a tidy single.', 'One taken, strike rotates.'], 2: ['Good hustle, they come back for two.', 'Two more on the board.'], 3: ['Three! Superb running.', 'Pushed hard and they get three.'], 4: ['FOUR! Races away to the boundary!', 'Timed to perfection, no stopping that.'], 5: ['FIVE! Overthrow gold.', 'Five runs, a real bonus.'], 6: ['SIX! Gone, high and handsome!', "That's out of the stadium."]}
-BOWLED_QUOTES = ['Cleaned up! Stumps all over the place.', 'Bowled her! Through the gate.', 'Castled! What a delivery.']
-DUCK_QUOTES = ['Out for nought. A ducky walk back.', 'Nothing on the card. Better luck next time.', 'Zero. The scoreboard stays blank.']
-GOLDEN_QUOTES = ['Golden duck! Gone first ball.', 'Out off the very first delivery. Brutal.']
-TIMED_QUOTES = ['The clock got there first.', 'Too slow. Time ran out.']
-REMOVED_QUOTES = ['Shown the exit for now.', 'Out of the match for this one.']
-HATTRICK_QUOTES = ['HAT-TRICK! Three in three balls!', 'Unreal! A hat-trick lights up the match.']
-NEWBAT_QUOTES = ['Next one up, take your guard.', 'A fresh bat walks out.']
-STRIKER_QUOTES = ['On strike. Eyes on the ball.', 'Ready to face the first delivery.']
-NONSTRIKER_QUOTES = ['Waiting at the other end.', 'Backing up, ready to run.']
-READY_QUOTES = ['Both openers are set. Play!', 'Two batters, one target.']
-NEXT_BOWLER_QUOTES = ['A new arm takes the ball.', 'Fresh bowler, fresh plan.']
-MAIDEN_QUOTES = ['Not a single run. Maiden!', 'Six dots in a row. Pure pressure.']
-TIGHT_QUOTES = ['Tight over, pressure building.', 'Barely anything given away.']
-MIXED_QUOTES = ['A bit of everything in that over.', 'Runs and control, shared out.']
-EXPENSIVE_QUOTES = ['That over leaked plenty of runs.', 'Expensive! The batters feast.']
-SOLO_END_QUOTES = ['What a contest. Every run was earned.', 'The last ball is bowled, the board is final.']
-CLOSE_QUOTES = ['Right down to the wire!', 'A finish for the ages.']
-CHASE_WIN_QUOTES = ['Chased down with composure!', 'Target reached, job done.']
-DEFEND_WIN_QUOTES = ['Defended it! The bowlers deliver.', 'Total protected, match secured.']
-TIE_QUOTES = ['Dead level. Nobody could separate them.', 'A tie! Scores finish even.']
-DUEL_WIN_QUOTES = ['One duel, one champion.', 'Last one standing takes it.']
-DUEL_CLOSE_QUOTES = ['Separated by a whisker!', 'Almost nothing between them.']
-DUEL_TIE_QUOTES = ['Square! Run it back.', 'Two players, zero difference.']
-DUEL_FORFEIT_QUOTES = ['Walkover. The crease waits for nobody.']
-FAREWELL_QUOTES = ['Good game, see you next match!', 'Until the next innings.']
-TOSS_QUOTES = ['The coin has spoken!', 'Luck lands on one side.']
-MILESTONE_QUOTES = {50: ['50 up! Bat raised to the crowd.', 'A brilliant 50, take a bow!'], 100: ['100 up! Bat raised to the crowd.', 'A brilliant 100, take a bow!'], 150: ['150 up! Bat raised to the crowd.', 'A brilliant 150, take a bow!'], 200: ['200 up! Bat raised to the crowd.', 'A brilliant 200, take a bow!']}
+RUN_QUOTES = {0: ['Dot ball! The bowler wins this round.', 'Solid wall. Nothing gets past.'], 1: ['A smart single keeps things moving.', 'Soft hands, quick feet, one run.'], 2: ['Brilliant running turns it into a double.', 'Two more, stolen with style.'], 3: ['Lightning legs! Three runs collected.', 'They keep running and grab three.'], 4: ['CRACKING FOUR! The fielders only watch.', 'Pure class, straight to the rope.'], 5: ['Bonus time! Five runs gifted.', 'A wild throw hands over five.'], 6: ['HUGE SIX! Into the night sky!', 'Launched! That ball is long gone.']}
+BOWLED_QUOTES = ['Timber! The stumps go flying.', 'Knocked over by an absolute gem.', 'Gate wide open, stumps shattered.']
+DUCK_QUOTES = ['A lonely walk back without a run.', 'The duck has landed.', 'No runs today. Bounce back soon.']
+GOLDEN_QUOTES = ['Golden duck! One ball, one heartbreak.', 'Gone before the seat got warm.']
+TIMED_QUOTES = ['The timer wins this battle.', 'Time slipped away.']
+REMOVED_QUOTES = ['Sent off the field.', 'This match ends early for you.']
+HATTRICK_QUOTES = ['HAT-TRICK! Pure bowling magic!', 'Three in a row! The arena erupts!']
+NEWBAT_QUOTES = ['Fresh blade, fresh hope.', 'A new warrior steps in.']
+STRIKER_QUOTES = ['All eyes on you. Make it count.', 'The spotlight is yours.']
+NONSTRIKER_QUOTES = ['Stay sharp and be ready to sprint.', 'The silent partner takes position.']
+READY_QUOTES = ['The openers are set. Let battle begin!', 'Two warriors, one mission.']
+NEXT_BOWLER_QUOTES = ['A new weapon enters the attack.', 'Time for a change of magic.']
+MAIDEN_QUOTES = ['Zero given away. Masterclass!', 'A complete lockdown over.']
+TIGHT_QUOTES = ['The squeeze is on.', 'Runs are hard to find.']
+MIXED_QUOTES = ['An even fight this over.', 'Both sides got their share.']
+EXPENSIVE_QUOTES = ['The batters went on a rampage.', 'A costly over for the bowler.']
+SOLO_END_QUOTES = ['A thrilling battle comes to a close.', 'The dust settles. The board has spoken.']
+CLOSE_QUOTES = ['A true heart-stopper!', 'Edge of the seat till the very end.']
+CHASE_WIN_QUOTES = ['Mission chased, mission complete!', 'Cool heads finish the hunt.']
+DEFEND_WIN_QUOTES = ['The fortress holds firm!', 'Bowling brilliance seals the win.']
+TIE_QUOTES = ['Neither side would bow down.', 'Perfectly matched till the end.']
+DUEL_WIN_QUOTES = ['The arena has its champion.', 'Victory belongs to the bravest.']
+DUEL_CLOSE_QUOTES = ['Won by the thinnest margin!', 'A hair was all that split them.']
+DUEL_TIE_QUOTES = ['Deadlock! Time for a rematch.', 'Equal warriors, equal scores.']
+DUEL_FORFEIT_QUOTES = ['No show, no glory.']
+FAREWELL_QUOTES = ['Well played, legends. See you soon!', 'The pitch will be waiting.']
+TOSS_QUOTES = ['Fate has flipped!', 'Fortune picks a side.']
+MILESTONE_QUOTES = {50: ['50 up! Take a bow, superstar.', 'A magnificent 50! The crowd is on its feet.'], 100: ['100 up! Take a bow, superstar.', 'A magnificent 100! The crowd is on its feet.'], 150: ['150 up! Take a bow, superstar.', 'A magnificent 150! The crowd is on its feet.'], 200: ['200 up! Take a bow, superstar.', 'A magnificent 200! The crowd is on its feet.']}
 
 
 def quote_block(text: str) -> str:
@@ -245,13 +262,7 @@ def break_quote(target: int, overs: int) -> str:
     return "Target is set. The chase begins now!"
 
 
-OWNER_BAT_QUOTES = [
-    "Hold your breath - the star of the show is walking out to bat!",
-    "The floodlights burn brighter. The owner is at the crease!",
-    "Bowlers, take a deep breath. Every ball is an exam now!",
-    "The crowd rises, the bowlers tremble - the legend is here!",
-    "When the owner bats, records start to wobble!",
-]
+OWNER_BAT_QUOTES = ['Silence, please. Royalty has arrived at the crease!', 'The stadium glows. The boss is batting!', 'Bowlers beware, every delivery is a test now.', 'The crowd roars as the legend walks in!', 'Records feel nervous when the owner bats.']
 OWNER_BAT_TAGS = {"STRIKER": "👑 THE OWNER IS AT THE CREASE! 👑",
                   "NON-STRIKER": "👑 THE OWNER IS AT THE CREASE! 👑",
                   "NEW BATTER": "👑 THE OWNER IS AT THE CREASE! 👑"}
@@ -278,13 +289,57 @@ async def solo_new_batter(ctx, g):
 
 # ---- partnerships (team matches): 30 / 50 / 100 / 150 / 200 runs ----
 PSHIP_MARKS = (30, 50, 100, 150, 200)
-PSHIP_QUOTES = [
-    "Two batters, one mind. The bowlers have no answer!",
-    "A stand built on trust and sharp running between the wickets!",
-    "Partnership in full flow. The bowlers are running out of ideas.",
-    "This pair is not for breaking today!",
-]
+PSHIP_QUOTES = ['Two minds, one rhythm. Unstoppable!', 'A rock-solid stand is taking shape.', 'This duo is rewriting the match.', 'The bowlers need a miracle now!']
 
+
+
+# ---------- women's cricket desi commentary (mixed with the English lines) ----------
+_DESI_RUNS = {
+    0: ["Dot ball! Aaj bowler didi ka raaj hai.", "Ek bhi run nahi, kya kanjoosi hai!"],
+    1: ["Chupke se single, smart ladki!", "Ek run liya, strike ghumayi."],
+    2: ["Do run! Kya daud lagayi hai sherni ne.", "Fielder dekhti reh gayi, do run pakke."],
+    3: ["Teen run! Saans phool gayi par himmat nahi.", "Bhaago bhaago, teen mil gaye!"],
+    4: ["CHAUKA! Rani ne gap dhoondh liya!", "Kya timing hai, ball seedha boundary paar!"],
+    5: ["Paanch run! Muft ka tohfa mil gaya.", "Overthrow! Lottery lag gayi."],
+    6: ["CHHAKKA! Hamari chhoriyan chhoron se kam hain kya?", "Yeh gaya stadium ke bahar! Sherni dahaad rahi hai!"],
+}
+for _k, _v in _DESI_RUNS.items():
+    RUN_QUOTES[_k] += _v
+BOWLED_QUOTES += ["Gillian bikhar gayi! Kya gend thi, behen!", "Seedha stumps! Bowler rani ka jalwa."]
+DUCK_QUOTES += ["Khaata bhi nahi khula! Agli baar pakka."]
+GOLDEN_QUOTES += ["Pehli hi ball par wapsi! Arre yeh kya hua?"]
+HATTRICK_QUOTES += ["HAT-TRICK! Is chhori ne toh aag laga di!"]
+NEWBAT_QUOTES += ["Nayi sherni maidan mein aa rahi hai!"]
+STRIKER_QUOTES += ["Bat uthao aur dikha do apna dum!"]
+MAIDEN_QUOTES += ["Maiden over! Bowler queen ko salaam."]
+EXPENSIVE_QUOTES += ["Run ki baarish! Bowler didi pareshan."]
+CHASE_WIN_QUOTES += ["Target paar! Chhoriyon ne kar dikhaya!"]
+DEFEND_WIN_QUOTES += ["Score bacha liya! Yeh hai naari shakti."]
+CLOSE_QUOTES += ["Saansein rok dene wala muqabla!"]
+TOSS_QUOTES += ["Sikka uchhla, kismat kiski chamkegi?"]
+for _n in MILESTONE_QUOTES:
+    MILESTONE_QUOTES[_n] = MILESTONE_QUOTES[_n] + [f"{_n} poore! Taaliyan hamari sherni ke liye!"]
+PSHIP_QUOTES += ["Yeh jodi toh Jai-Veeru se bhi pakki nikli!"]
+
+# ---------- shayari-style, high-energy lines (original) ----------
+_PAAJI_RUNS = {
+    0: ["O guru! Ball aisi kanjoos jaise mehmaan ke aage mithai ka dabba band."],
+    1: ["Boond boond se ghada bharta hai guru, aur single single se score!"],
+    2: ["Do run! Chhori aise daudi jaise sale ka aakhri din ho. Thoko taali!"],
+    3: ["Teen run! Pair mein pahiye lage hain kya, guru?"],
+    4: ["Chauka! Ball aise bhaagi jaise exam ke baad bachche. Thoko taali!"],
+    5: ["Paanch run! Upar wala jab deta hai, overthrow phaad ke deta hai."],
+    6: ["Chhakka! Ball chaand se chai peekar hi lautegi, guru!",
+        "Sherni ka balla aur baadal ki garaj, dono door tak sunai dete hain. Thoko taali!"],
+}
+for _k, _v in _PAAJI_RUNS.items():
+    RUN_QUOTES[_k] += _v
+BOWLED_QUOTES += ["Stumps aise bikhre jaise shaadi mein phenke hue phool, guru!"]
+DUCK_QUOTES += ["Aayi, dekha, aur laut gayi. Khaata bank mein hi reh gaya!"]
+HATTRICK_QUOTES += ["Ek, do, teen! Rani ne poori line saaf kar di. Thoko taali!"]
+MAIDEN_QUOTES += ["Maiden! Itni kanjoosi ki gullak bhi sharma jaaye."]
+EXPENSIVE_QUOTES += ["Run aise barse jaise sawan mein paani, guru!"]
+CHASE_WIN_QUOTES += ["Hausle buland hon toh pahaad bhi raasta deta hai. Chhoriyan jeet gayi!"]
 
 def pship_reset(g):
     g.__dict__["pship"] = {"runs": 0, "balls": 0, "by": {}}
@@ -409,7 +464,7 @@ async def say_card(ctx, chat_id, key, text, markup=None):
         return await say_long(ctx, chat_id, text, markup)
     head, rest = split_caption(text)
     if not head:
-        head, rest = "📊 <b>FINAL SCORECARD</b>", text
+        head, rest = "📊 <b>FINAL RESULTS</b>", text
     if not rest.strip():
         return await say_media(ctx, chat_id, key, head, markup)
     await say_media(ctx, chat_id, key, head)
@@ -1963,7 +2018,7 @@ async def user_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         print("[store] could not read stats:", e)
         r = None
     if not r or not r["matches"]:
-        await msg.reply_text("No stats yet. Play a match first! 🏏")
+        await msg.reply_text("Your record is empty. Play your first match! 🏏")
         return
     lvl, cur = r["xp"] // 1000 + 1, r["xp"] % 1000
     pct = cur // 10
@@ -2051,7 +2106,7 @@ async def user_ranks_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         print("[store] could not read bot stats:", e)
         rows = []
     if not rows:
-        await msg.reply_text("No stats yet. Play a match first! 🏏")
+        await msg.reply_text("Your record is empty. Play your first match! 🏏")
         return
     medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
 
@@ -2404,7 +2459,7 @@ async def join_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     chat, user, msg = update.effective_chat, update.effective_user, update.message
     g = games.get(chat.id)
     if not g or g.state == "setup":
-        await msg.reply_text("No match is running. Use /start to create one.")
+        await msg.reply_text("No match is live. Send /start to begin one.")
         return
     if g.duel:
         await msg.reply_text("⚔️ This is a 1v1 match. Only two players can play.")
@@ -2416,7 +2471,7 @@ async def join_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text("You were removed from this match, so you can't rejoin it.")
         return
     if user.id in g.players:
-        await msg.reply_text("You're already in this match.")
+        await msg.reply_text("You're already playing.")
         return
     if len(g.order) >= MAX_PLAYERS:
         await msg.reply_text("The match is full.")
@@ -3088,12 +3143,12 @@ async def again_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def open_lobby(ctx, g: Game, msg=None):
     g.state = "lobby"
     mode = "🛡 Spam-Free" if g.spam_free else "⚔️ Normal"
-    text = (f"<b>【 ⚡ SOLO LOBBY OPEN 】</b>\n{LINE}\n"
+    text = (f"<b>【 ⚡ SOLO ARENA IS OPEN 】</b>\n{LINE}\n"
             f"👑 Host: {link(g.host_id, g.host_name)}\n"
             f"🎯 Spell: {g.spell} balls | {mode}\n\n"
-            f"Join lobby: /joingame\n"
-            f"⏳ Auto-locks in {LOBBY_SECONDS}s (Min: {MIN_PLAYERS} players)\n"
-            f"{LINE}\n🛡 Admins: Use /forcestart to begin immediately")
+            f"🙌 Jump in: /joingame\n"
+            f"⏳ Entries close in {LOBBY_SECONDS}s (Min: {MIN_PLAYERS} players)\n"
+            f"{LINE}\n🛡 Admins: /forcestart to kick off now")
     if msg and not MEDIA.get("lobby"):
         await edit_any(msg, text)
     else:
@@ -3112,7 +3167,7 @@ async def open_lobby(ctx, g: Game, msg=None):
 async def lobby_warn(ctx):
     g = games.get(ctx.job.data)
     if g and g.state == "lobby":
-        await say_tmp(ctx, g.chat_id, "⏳ <b>30 SECONDS LEFT!</b> Jump in with /joingame", tag="lobbywarn")
+        await say_tmp(ctx, g.chat_id, "⏳ <b>HURRY, 30 SECONDS!</b> Jump in with /joingame", tag="lobbywarn")
 
 
 async def lobby_lock(ctx):
@@ -3121,7 +3176,7 @@ async def lobby_lock(ctx):
         return
     if len(g.players) < MIN_PLAYERS:
         cleanup(ctx, g)
-        await say(ctx, g.chat_id, "❌ Not enough players. Lobby closed.")
+        await say(ctx, g.chat_id, "❌ Too few players. Match called off.")
         return
     await start_game(ctx, g)
 
@@ -3130,16 +3185,16 @@ async def joingame(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     chat, user = update.effective_chat, update.effective_user
     g = games.get(chat.id)
     if not g or g.state != "lobby":
-        await update.message.reply_text("No open lobby. Use /start to create one.")
+        await update.message.reply_text("Nothing to join yet. Send /start to open a match.")
         return
     if g.duel:
         await update.message.reply_text("⚔️ This is a 1v1 challenge. Tap its Accept button to play.")
         return
     if user.id in g.players:
-        await update.message.reply_text("You're already in the lobby.")
+        await update.message.reply_text("You're already on the list.")
         return
     if len(g.players) >= MAX_PLAYERS:
-        await update.message.reply_text("Lobby is full.")
+        await update.message.reply_text("All spots are taken.")
         return
     dm_ok = True
     try:  # can the bot DM this player yet?
@@ -3206,7 +3261,7 @@ async def endgame(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("🚫 Only the match host, the bot owner or a sudo user can end this match.")
         return
     await update.message.reply_text(
-        "<b>【 🛑 END THE MATCH? 】</b>\n" + LINE + "\n"
+        "<b>【 🛑 CALL OFF THE MATCH? 】</b>\n" + LINE + "\n"
         "Press <b>Continue</b> to end the match for everyone, or <b>Cancel</b> to keep playing.",
         reply_markup=Markup([[Btn("✔ Continue", callback_data=f"eg:yes:{id(m)}"),
                               Btn("✕ Cancel", callback_data=f"eg:no:{id(m)}")]]),
@@ -3269,7 +3324,7 @@ async def start_game(ctx, g: Game):
                   + ", ".join(nm(p) for p in gone))
     if len(g.players) < MIN_PLAYERS:
         cleanup(ctx, g)
-        await say(ctx, g.chat_id, "❌ Not enough players. Lobby closed.")
+        await say(ctx, g.chat_id, "❌ Too few players. Match called off.")
         return
     g.order = list(g.players)
     random.shuffle(g.order)  # random batting order -> random first batter
@@ -3314,7 +3369,7 @@ async def call_bowl(ctx, g: Game):
     try:
         ai_bowls = g.ai and bowler.uid == g.ai_uid
         await say_media_tmp(ctx, g.chat_id, "bowling_call",
-                  f"<b>【 🎳 BOWLER ON DECK 】</b>\n{LINE}\n{nm(bowler)} · "
+                  f"<b>【 🎳 BOWLER READY 】</b>\n{LINE}\n{nm(bowler)} · "
                   f"{ball_label(g)}\n" + ("Bowling..." if ai_bowls else "Bowler: send your number (1–6) in my DM"),
                   None if ai_bowls else Markup([[Btn("🎳 Send Delivery", url=dm_url)]]),
                   tag="bowl")
@@ -3523,7 +3578,7 @@ async def call_bat(ctx, g: Game):
     warn = HATTRICK_WARN if hattrick_ball(g, g.bowler_id) else ""
     try:
         await say_media_tmp(ctx, g.chat_id, "face_ball",
-                  f"<b>【 🏏 BATTER'S STRIKE 】</b>\n{LINE}\n{warn}{nm(bt)} <b>{bt.runs}[{bt.balls}]</b> · "
+                  f"<b>【 🏏 BATTER'S TURN 】</b>\n{LINE}\n{warn}{nm(bt)} <b>{bt.runs}[{bt.balls}]</b> · "
                   f"{ball_label(g)}\nBatter: type your shot (1–6) in this chat", tag="bat")
     except Exception:
         logging.getLogger("cricket").exception("could not post FACE THE BALL in %s", g.chat_id)
@@ -3740,7 +3795,7 @@ async def finish(ctx, g: Game):
     purple = max(active, key=lambda p: p.wickets)
     potm = max(active, key=lambda p: p.runs + 5 * p.wickets)
     reward_txt = save_match(active, orange, purple, potm, chat_id=g.chat_id, kind="solo")
-    text = (f"<b>【 🏁 SOLO MATCH · FINAL SCORECARD 】</b>\n"
+    text = (f"<b>【 🏁 SOLO MATCH · FINAL RESULTS 】</b>\n"
             f"📊 <b>{total_runs}</b> runs · <b>{total_balls}</b> balls · <b>{total_wkts}</b> wickets\n{LINE}\n"
             f"{quote_block(random.choice(SOLO_END_QUOTES))}"
             f"<b>PLAYER SCORES</b>\n\n" + "\n\n".join(lines) + f"\n{LINE}\n"
@@ -3748,7 +3803,7 @@ async def finish(ctx, g: Game):
             f"🟣 <b>PURPLE CAP</b> ➜ {nm(purple)} · {purple.wickets} wickets\n"
             f"🏆 <b>PLAYER OF THE MATCH</b> ➜ {nm(potm)}\n{LINE}\n"
             f"🎁 <b>REWARDS</b>\n<blockquote>{reward_txt}</blockquote>\n"
-            f"🏆 <b>MATCH COMPLETED</b>\n<i>“{rq(FAREWELL_QUOTES)}”</i>")
+            f"🏆 <b>MATCH WRAPPED UP</b>\n<i>“{rq(FAREWELL_QUOTES)}”</i>")
     await send_potm(ctx, g.chat_id, potm)
     again = f"again:{g.spell}:{int(g.spam_free)}"
     cleanup(ctx, g)
@@ -5270,8 +5325,8 @@ async def place(ctx, g: TeamGame, uid: int, name: str, side: str, by_host=False)
 async def open_team_lobby(ctx, g: TeamGame):
     g.state = "lobby"
     cancel_jobs(ctx, f"tlobby:{g.chat_id}")
-    text = (f"<b>【 ✅ TEAM REGISTRATION IS OPEN 】</b>\n{LINE}\n"
-            f"⏳ Lobby closes in <b>{fmt_secs(TEAM_LOBBY_SECONDS)}</b>\n"
+    text = (f"<b>【 ✅ TEAM SIGN-UPS ARE LIVE 】</b>\n{LINE}\n"
+            f"⏳ Sign-ups close in <b>{fmt_secs(TEAM_LOBBY_SECONDS)}</b>\n"
             f"👥 Minimum <b>{MIN_TEAM} players</b> per side\n"
             + ("🧪 Format: <b>Test Match</b> (2 innings a side, no over limit)\n" if g.test else "") + "\n"
             "<i>Tap a team to join — switched sides? Hit 🚪 Leave Lobby and "
@@ -5602,7 +5657,7 @@ async def remove_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     _persist_tour(g)  # keep the updated live XI if Railway restarts
     n = len(g.teams[side])
     scope = " from this tournament fixture only" if g.tour else ""
-    await say(ctx, chat.id, f"<b>【 🚪 PLAYER REMOVED 】</b>\n{LINE}\n"
+    await say(ctx, chat.id, f"<b>【 🚪 PLAYER SENT OFF 】</b>\n{LINE}\n"
                             f"👤 {link(uid, name)} was removed from {team_label(g, side)}{scope}.\n"
                             f"Team size: <b>{n}</b> player{'s' if n != 1 else ''}")
 
@@ -6151,7 +6206,7 @@ async def begin_toss(ctx, g: TeamGame):
     persist_live_team_matches()
     cap = g.players[g.captains[g.toss_caller]]
     await say_tmp(ctx, g.chat_id,
-              f"<b>【 🪙 TOSS TIME 】</b>\n{LINE}\n{nm(cap)} ({tname(g.toss_caller)} captain) "
+              f"<b>【 🪙 COIN TOSS 】</b>\n{LINE}\n{nm(cap)} ({tname(g.toss_caller)} captain) "
               f"calls the toss.\n<i>“The coin is in the air…”</i>\nHeads or Tails? 👇\n⏳ Auto-called in {CAPTAIN_SECONDS}s.",
               Markup([[Btn("🪙 Call Heads", callback_data="t:toss:H"),
                        Btn("🪙 Call Tails", callback_data="t:toss:T")]]), tag="toss")
@@ -6167,7 +6222,7 @@ async def toss_flip(ctx, g: TeamGame, call: str):
     g.toss_winner = g.toss_caller if coin == call else other(g.toss_caller)
     persist_live_team_matches()
     cap = g.players[g.captains[g.toss_winner]]
-    await sweep(ctx, g.chat_id)  # the "TOSS TIME" call is done
+    await sweep(ctx, g.chat_id)  # the "COIN TOSS" call is done
     await say_tmp(ctx, g.chat_id,
                   f"🪙 {tname(g.toss_caller)} called <b>{names[call]}</b> — it's <b>{names[coin]}</b>!\n"
                   f"🏆 {tname(g.toss_winner)} wins the toss.\n<i>“{rq(TOSS_QUOTES)}”</i>", tag="toss")
@@ -6476,7 +6531,7 @@ async def prompt_bowl(ctx, g: TeamGame):
     else:
         lst = "\n<i>(Send /bowling to view the list.)</i>"
     await say_tmp(ctx, g.chat_id,
-              f"<b>【 🎳 BOWLER ON DECK · OVER {ov_tag(g)} 】</b>\n{LINE}\n"
+              f"<b>【 🎳 BOWLER READY · OVER {ov_tag(g)} 】</b>\n{LINE}\n"
               f"{nm(cap)}, choose the bowler:\n<code>/bowling &lt;number&gt;</code>\n"
               f"<i>(The last over's bowler can't bowl again.)</i>{lst}")
 
@@ -6501,7 +6556,7 @@ async def call_tbowl(ctx, g: TeamGame):
     bowler, bat = g.players[g.bowler], g.players[g.striker]
     ball = g.balls % 6 + 1
     await say_media_tmp(ctx, g.chat_id, "bowling_call",
-                    f"<b>【 🎳 BOWLER ON DECK 】</b>\n{LINE}\n"
+                    f"<b>【 🎳 BOWLER READY 】</b>\n{LINE}\n"
                     f"<blockquote>⚾ {nm(bowler)} to {nm(bat)}\n🔢 Over {ov_tag(g)} · Ball {ball}/6"
                     + ((" · 🔥 <b>POWER BALL</b> (bowl 1–6)" if test_power_ball(bat) else " · bowl 1–3") if g.test else "")
                     + f"</blockquote>📩 <i>Bowler: send your number (1–6) in my DM</i>",
@@ -6546,13 +6601,13 @@ async def call_tbat(ctx, g: TeamGame):
             rule = (f"Play <b>{'1' if ht else '0'}–3</b> · 0s left this over: "
                     f"<b>{max(TEST_MAX_ZEROS - sp.ov_zeros, 0)}</b>\n🔥 Power ball in <b>{to_pow}</b>")
         await say_media_tmp(ctx, g.chat_id, "face_ball",
-                            f"<b>【 🏏 BATTER'S STRIKE 】</b>\n{LINE}\n{HATTRICK_WARN if ht else ''}"
+                            f"<b>【 🏏 BATTER'S TURN 】</b>\n{LINE}\n{HATTRICK_WARN if ht else ''}"
                             f"{nm(sp)} <b>{sp.inn_runs}[{sp.inn_balls}]</b> · Over {ov_tag(g)} · "
                             f"Ball {g.balls % 6 + 1}/6\n❤️ Lives: {hearts(sp)} <b>({sp.lives})</b>\n"
                             f"{rule}{chase_line(g)}")
         return
     await say_media_tmp(ctx, g.chat_id, "face_ball",
-                    f"<b>【 🏏 BATTER'S STRIKE 】</b>\n{LINE}\n{HATTRICK_WARN if ht else ''}"
+                    f"<b>【 🏏 BATTER'S TURN 】</b>\n{LINE}\n{HATTRICK_WARN if ht else ''}"
                     f"{nm(g.players[g.striker])} "
                     f"<b>{g.players[g.striker].runs}[{g.players[g.striker].balls}]</b> · Over "
                     f"{g.balls // 6 + 1}/{g.overs} · Ball {g.balls % 6 + 1}/6"
@@ -6776,7 +6831,7 @@ async def end_innings(ctx, g: TeamGame):
     stars = ((f"\n⭐ {nm(star)} · <b>{star.runs}</b> ({star.balls}b)" if star else "")
              + (f"\n🎯 {nm(ace)} · <b>{ace.wickets}/{ace.runs_conceded}</b>" if ace else ""))
     await say(ctx, g.chat_id,
-              f"<b>【 🏁 INNINGS BREAK 】</b>\n{LINE}\n"
+              f"<b>【 🏁 HALF-TIME BREAK 】</b>\n{LINE}\n"
               f"<blockquote>{tname(first)} · <b>{g.score}/{g.wkts}</b> ({g.balls // 6}.{g.balls % 6} ov) "
               f"· RR <b>{g.score * 6 / g.balls if g.balls else 0:.2f}</b>{stars}</blockquote>"
               f"{quote_block(break_quote(g.target, g.overs))}"
@@ -6956,13 +7011,13 @@ async def _t_finish_test(ctx, g: TeamGame):
         i = inn[t]
         sections.append(f"<blockquote>{ICON[t]} <b>TEAM {t}</b> · <b>{i['score']}</b> ({i['detail']})\n"
                         + "\n".join(card_line(g.players[u]) for u in g.teams[t]) + "</blockquote>")
-    card = (f"<b>【 🏁 TEST MATCH · FINAL SCORECARD 】</b>\n{LINE}\n<blockquote>{result}\n<i>“{html.escape(closing, quote=False)}”</i></blockquote>"
+    card = (f"<b>【 🏁 TEST MATCH · FINAL RESULTS 】</b>\n{LINE}\n<blockquote>{result}\n<i>“{html.escape(closing, quote=False)}”</i></blockquote>"
             + "".join(sections) + f"{LINE}\n"
             f"🟠 <b>ORANGE CAP</b>: {nm(orange) + f' · {orange.runs} runs' if orange else '—'}\n"
             f"🟣 <b>PURPLE CAP</b>: {nm(purple) + f' · {purple.wickets} wickets' if purple else '—'}\n"
             f"🏆 <b>PLAYER OF THE MATCH</b>: {nm(potm)}")
     rewards = (f"🎁 <b>REWARDS</b>\n{reward_txt}\n\n"
-               + f"🏆 <b>MATCH COMPLETED</b>\n<i>“{rq(FAREWELL_QUOTES)}”</i>")
+               + f"🏆 <b>MATCH WRAPPED UP</b>\n<i>“{rq(FAREWELL_QUOTES)}”</i>")
     bet_txt = team_bets_settle(g, winner)
     cleanup_team(ctx, g)
     await send_potm(ctx, g.chat_id, potm)
@@ -7269,13 +7324,13 @@ async def t_finish(ctx, g: TeamGame):
         sections.append(f"<blockquote>{ICON[t]} <b>TEAM {t}</b> · <b>{i['score']}/{i['wkts']}</b> "
                         f"({i['balls'] // 6}.{i['balls'] % 6} ov)\n"
                         + "\n".join(card_line(g.players[u]) for u in g.teams[t]) + "</blockquote>")
-    card = (f"<b>【 🏁 TEAM MATCH · FINAL SCORECARD 】</b>\n{LINE}\n<blockquote>{result}\n<i>“{html.escape(closing, quote=False)}”</i></blockquote>"
+    card = (f"<b>【 🏁 TEAM MATCH · FINAL RESULTS 】</b>\n{LINE}\n<blockquote>{result}\n<i>“{html.escape(closing, quote=False)}”</i></blockquote>"
             + "".join(sections) + f"{LINE}\n"
             f"🟠 <b>ORANGE CAP</b>: {nm(orange) + f' · {orange.runs} runs' if orange else '—'}\n"
             f"🟣 <b>PURPLE CAP</b>: {nm(purple) + f' · {purple.wickets} wickets' if purple else '—'}\n"
             f"🏆 <b>PLAYER OF THE MATCH</b>: {nm(potm)}")
     rewards = (f"🎁 <b>REWARDS</b>\n{reward_txt}\n\n"
-               + f"🏆 <b>MATCH COMPLETED</b>\n<i>“{rq(FAREWELL_QUOTES)}”</i>")
+               + f"🏆 <b>MATCH WRAPPED UP</b>\n<i>“{rq(FAREWELL_QUOTES)}”</i>")
     bet_txt = team_bets_settle(g, winner)  # pay the bets before cleanup_team would refund them
     cleanup_team(ctx, g)
     await send_potm(ctx, g.chat_id, potm)
@@ -7426,7 +7481,7 @@ async def start_duel(ctx, g: Game):
     g.state = "toss"
     caller = g.players[g.duel_caller]
     await say_tmp(ctx, g.chat_id,
-              f"<b>【 🪙 TOSS TIME 】</b>\n{LINE}\n{nm(caller)} calls the toss. Heads or Tails? 👇\n"
+              f"<b>【 🪙 COIN TOSS 】</b>\n{LINE}\n{nm(caller)} calls the toss. Heads or Tails? 👇\n"
               f"⏳ Auto-called in {DUEL_TOSS_SECONDS}s.",
               Markup([[Btn("🪙 Call Heads", callback_data="duel:toss:H"),
                        Btn("🪙 Call Tails", callback_data="duel:toss:T")]]), tag="toss")
@@ -7475,8 +7530,8 @@ async def duel_toss_flip(ctx, g: Game, call: str):
     loser_id = other_id if winner_id == caller_id else caller_id
     g.order = [winner_id, loser_id]  # order[0] = toss winner (final order is set after their choice)
     winner = g.players[winner_id]
-    await sweep(ctx, g.chat_id)  # the "TOSS TIME" call and the acceptance note are done
-    toss = await say_tmp(ctx, g.chat_id, "🪙 <b>TOSS TIME!</b> Flipping the coin...", tag="toss")
+    await sweep(ctx, g.chat_id)  # the "COIN TOSS" call and the acceptance note are done
+    toss = await say_tmp(ctx, g.chat_id, "🪙 <b>COIN TOSS!</b> Flipping the coin...", tag="toss")
     await asyncio.sleep(2)
     await edit_any(toss, f"🪙 <b>TOSS</b>\n{LINE}\n"
                          f"{nm(g.players[caller_id])} called <b>{names[call]}</b> — it's <b>{names[coin]}</b>!\n"
@@ -8186,10 +8241,86 @@ async def bot_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
         logger.error("Unhandled Telegram update/job error (update=%r)", update)
 
 
+# ---------- boxed quote style for every message ----------
+_SEP_RE = re.compile(r"^\s*[━─▰═]{5,}\s*$")
+_KEEP_RE = re.compile(r"(<blockquote\b[^>]*>.*?</blockquote>|<pre\b[^>]*>.*?</pre>)", re.S)
+_TAG_RE = re.compile(r"<(/?)([a-z-]+)[^>]*>")
+
+
+def _tags_ok(s: str) -> bool:
+    stack = []
+    for close, tag in _TAG_RE.findall(s):
+        if not close:
+            stack.append(tag)
+        elif not stack or stack.pop() != tag:
+            return False
+    return not stack
+
+
+def box_style(text: str) -> str:
+    """Title stays on top, every section below it goes in its own quote box."""
+    if not _tags_ok(text):
+        return text
+    out, title_done = [], False
+    for i, part in enumerate(_KEEP_RE.split(text)):
+        if i % 2:  # already a quote / code block: leave it
+            out.append(part)
+            title_done = True
+            continue
+        sections, cur = [], []
+        for line in part.split("\n"):
+            if _SEP_RE.match(line):
+                sections.append(cur)
+                cur = []
+            else:
+                cur.append(line)
+        sections.append(cur)
+        for lines in sections:
+            body = "\n".join(lines).strip()
+            if not body:
+                continue
+            if not title_done:
+                title_done = True
+                head, _, rest = body.partition("\n")
+                if rest.strip() or len(sections) > 1:
+                    if _tags_ok(head) and _tags_ok(rest):
+                        head = head.replace("【 ", "").replace(" 】", "").replace("【", "").replace("】", "").strip()
+                        head = re.sub(r"</?b>", "", head)
+                        out.append(f"✦ {fancy(head)} ✦")
+                        body = rest.strip()
+                        if not body:
+                            continue
+            body = re.sub(r"<b>(.*?)</b>", lambda m: f"<b>{fancy(m.group(1))}</b>", body, flags=re.S)
+            if _tags_ok(body):
+                out.append(f"<blockquote>{body}</blockquote>")
+            else:
+                out.append(body)
+    return "\n".join(p.strip("\n") for p in out if p.strip())
+
+
+class BoxedBot(ExtBot):
+    """Every text and caption the bot sends or edits passes through box_style()."""
+
+    async def _do_post(self, endpoint, data, *args, **kwargs):
+        if endpoint.startswith(("send", "editMessage", "copyMessage")):
+            for field, ents in (("text", "entities"), ("caption", "caption_entities")):
+                value = data.get(field)
+                if not isinstance(value, str) or not value or data.get(ents):
+                    continue
+                mode = data.get("parse_mode")
+                if isinstance(mode, str) and mode.upper() == "HTML":
+                    data[field] = box_style(value)
+                elif not isinstance(mode, str):  # plain text
+                    data[field] = box_style(html.escape(value, quote=False))
+                    data["parse_mode"] = "HTML"
+        return await super()._do_post(endpoint, data, *args, **kwargs)
+
+
 def main():
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    app = Application.builder().token(TOKEN).post_stop(_final_flush).build()
+    app = Application.builder().bot(
+        BoxedBot(TOKEN, request=HTTPXRequest(connection_pool_size=256))).post_stop(_final_flush).build()
     app.add_error_handler(bot_error_handler)
     _BK["jq"] = app.job_queue
     app.job_queue.run_repeating(backup_job, interval=180, first=45)  # saves stats if anything changed
