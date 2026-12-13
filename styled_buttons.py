@@ -2,6 +2,7 @@
 
 Btn(...) works exactly like telegram.InlineKeyboardButton, but adds a colour
 automatically:  blue = primary, green = success, red = danger.
+Blue buttons are shown red (see BLUE_BECOMES; Telegram has no pink).
 Needs python-telegram-bot >= 22.7. On an older version it silently falls back
 to plain grey buttons, so the bot never breaks.
 
@@ -28,6 +29,9 @@ _DANGER_DATA = re.compile(r"(^|:)(cancel|no|leave|mc|rm|del|remove|reject|declin
 _SUCCESS_TXT = re.compile(
     r"✅|\b(accept|confirm|send|vote|yes|start|register|registration|join|auction|tournament|"
     r"again|deliver|save|add|bid|sold|open|play|done|ok)\b", re.I)
+
+# Colour used instead of blue: "danger" (red), "success" (green) or None (app default).
+BLUE_BECOMES = "danger"
 
 _ICONS = {}
 _ENABLED = os.environ.get("BUTTON_ICONS") != "0"  # on by default; BUTTON_ICONS=0 turns it off
@@ -98,5 +102,6 @@ def Btn(text, *args, style=None, **kw):
         if icon:
             kw["icon_custom_emoji_id"] = icon
             text = re.sub(r"^[^\w]+", "", text).strip() or text
-        kw["style"] = style or auto_style(text, kw.get("callback_data") or "")
+        color = style or auto_style(text, kw.get("callback_data") or "")
+        kw["style"] = BLUE_BECOMES if color == "primary" else color
     return InlineKeyboardButton(bold(text), *args, **kw)

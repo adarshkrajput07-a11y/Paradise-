@@ -143,6 +143,7 @@ ALIASES.update({
     "bowling": "bowling_call", "bowlingcall": "bowling_call",
     "facetheball": "face_ball", "faceball": "face_ball",
     "newbatter": "new_batter", "newbatterin": "new_batter",
+    "newbowler": "new_bowler", "newbowlerin": "new_bowler",
     "scorecard": "scorecard", "potm": "potm", "playerofthematch": "potm",
     # owner batting (/addfile ownerbat ...) and partnership milestones (/addfile partnership ...)
     "ownerbat": "owner_bat", "ownerbatting": "owner_bat", "ownerbatter": "owner_bat",
@@ -178,7 +179,7 @@ ALIASES.update({
 })
 MEDIA_KEYS = list(dict.fromkeys(ALIASES.values()))
 KEY_HELP = ("0-6, wicket, duck, hattrick, fifty, century, 150, 200, welcome, groupwelcome, "
-            "lobby, arena, bowling, facetheball, newbatter, scorecard, potm, usercard, "
+            "lobby, arena, bowling, facetheball, newbatter, newbowler, scorecard, potm, usercard, "
             "1v1, teamlobby, teamarena, captain, aucwelcome, aucregister, aucsets, aucintro, auclive, "
             "aucbid, aucsold, aucunsold, auctrophy, aucplayer, tourwelcome, tourtable, tourlineup, "
             "tourstart, tourresult, toursuper, tourplayoffs, tourfinal, tourchampion, tourorange, "
@@ -668,6 +669,37 @@ async def send_potm(ctx, chat_id, potm):
         logging.getLogger("cricket").exception("potm picture failed")
     if MEDIA.get("potm"):
         return await say_media(ctx, chat_id, "potm", caption)
+
+
+def new_bowler_text(who: str) -> str:
+    return (f"🔴 <b>NEW BOWLER IN!</b>\n{quote_block(random.choice(NEXT_BOWLER_QUOTES))}"
+            f"{who} has the ball. Play on!")
+
+
+def score_table(ps, winner=None) -> str:
+    """Native Telegram table (rich message): Player, R, B, SR, 4s/6s, Bowling."""
+    head = "".join(f"<th>{h}</th>" for h in ("Player", "R", "B", "SR", "4s/6s", "Bowling"))
+    rows = ""
+    for p in ps:
+        sr = p.runs / p.balls * 100 if p.balls else 0
+        cup = "🏆 " if winner is not None and p.uid == winner.uid else ""
+        cells = (f"{cup}{nm(p)}", f"<b>{p.runs}</b>", p.balls, f"{sr:.0f}",
+                 f"{p.fours}/{p.sixes}", f"{p.wickets}W/{p.runs_conceded}R")
+        rows += "<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
+    return f"<table bordered striped><tr>{head}</tr>{rows}</table>"
+
+
+async def say_rich(ctx, chat_id, body: str, markup=None) -> bool:
+    """Send a rich message. False if it fails, so the caller can send the old text card."""
+    data = {"chat_id": chat_id, "rich_message": {"html": body}}
+    if markup:
+        data["reply_markup"] = markup
+    try:
+        await _retry(ctx.bot.do_api_request, "sendRichMessage", api_kwargs=data)
+        return True
+    except Exception:
+        logging.getLogger("cricket").warning("Rich message failed (chat=%s)", chat_id, exc_info=True)
+        return False
 
 
 async def say_media(ctx, chat_id, key, text, markup=None):
@@ -3360,7 +3392,8 @@ async def call_bowl(ctx, g: Game):
         # on a Telegram error and resolve() jumped straight here). Rotate now so one bowler can't keep going.
         pick_bowler(g)
         try:
-            await say(ctx, g.chat_id, f"🔔 <b>END OF OVER</b>\n🎳 Next bowler: {nm(g.players[g.bowler_id])}")
+            await say(ctx, g.chat_id, "🔔 <b>END OF OVER</b>")
+            await say_media(ctx, g.chat_id, "new_bowler", new_bowler_text(nm(g.players[g.bowler_id])))
         except Exception:
             pass
     g.state, g.bowl_value = "await_bowl", None
@@ -3683,6 +3716,7 @@ async def timeout_player(ctx, g: Game, p: Player, bowling: bool):
     if bowling:  # the next player in line takes over the over
         g.bowl_ptr = (i - 1) % len(g.order)
         pick_bowler(g)
+        await say_media(ctx, g.chat_id, "new_bowler", new_bowler_text(nm(g.players[g.bowler_id])))
     else:        # same index now points at the next batter
         g.form = []
         if g.bat_idx >= len(g.order):
@@ -3769,8 +3803,8 @@ async def _resolve(ctx, g: Game, shot: int):
         return
     if g.spell_balls >= g.spell:
         pick_bowler(g)
-        await say(ctx, g.chat_id, f"🔔 <b>OVER COMPLETE</b>\n{quote_block(random.choice(NEXT_BOWLER_QUOTES))}"
-                                  f"⚾ Next bowler: {nm(g.players[g.bowler_id])}")
+        await say(ctx, g.chat_id, "🔔 <b>OVER COMPLETE</b>")
+        await say_media(ctx, g.chat_id, "new_bowler", new_bowler_text(nm(g.players[g.bowler_id])))
     await call_bowl(ctx, g)
 
 
@@ -3807,9 +3841,19 @@ async def finish(ctx, g: Game):
     await send_potm(ctx, g.chat_id, potm)
     again = f"again:{g.spell}:{int(g.spam_free)}"
     cleanup(ctx, g)
-    await say_card(ctx, g.chat_id, "scorecard", text,  # scorecard image + scorecard text together
-                   Markup([[Btn("🔁 Rematch", callback_data=again),
-                            Btn("🧭 More Modes", callback_data="other")]]))
+    kb = Markup([[Btn("🔁 Rematch", callback_data=again),
+                  Btn("🧭 More Modes", callback_data="other")]])
+    rich = (f"<h3>🏁 SOLO MATCH RESULT</h3>"
+            f"<p><b>{total_runs}</b> runs · <b>{total_balls}</b> balls · <b>{total_wkts}</b> wickets</p>"
+            f"{score_table(ps)}"
+            f"<p>🟠 <b>Orange Cap:</b> {nm(orange)} · {orange.runs} runs<br>"
+            f"🟣 <b>Purple Cap:</b> {nm(purple)} · {purple.wickets} wickets<br>"
+            f"🏆 <b>Player of the Match:</b> {nm(potm)}</p>"
+            f"<blockquote>🎁 <b>REWARDS</b><br>" + str(reward_txt).replace("\n", "<br>") + "</blockquote>")
+    if MEDIA.get("scorecard"):
+        await say_media(ctx, g.chat_id, "scorecard", "🏁 <b>FINAL RESULTS</b>")
+    if not await say_rich(ctx, g.chat_id, rich, kb):
+        await say_long(ctx, g.chat_id, text, kb)
 
 
 # =====================================================================
@@ -6540,8 +6584,8 @@ async def assign_bowler(ctx, g: TeamGame, uid: int):
     cancel_jobs(ctx, f"tmove:{g.chat_id}")
     await sweep(ctx, g.chat_id)  # the captain's "choose the bowler" call is answered
     g.bowler = uid
-    await say_tmp(ctx, g.chat_id, f"⚾ {nm(g.players[uid])} will bowl "
-                              f"<b>over {ov_tag(g)}</b>.")
+    await say_media(ctx, g.chat_id, "new_bowler",
+                    new_bowler_text(nm(g.players[uid])) + f"\n🔢 Over <b>{ov_tag(g)}</b>")
     await advance(ctx, g)
 
 
@@ -7634,8 +7678,10 @@ async def finish_duel(ctx, g: Game, forfeit_uid=None):
     text = (f"<b>【 🏁 1V1 · FINAL RESULT 】</b>\n{LINE}\n" + "\n\n".join(rows) + f"\n{LINE}\n{result}\n"
             f"<i>“{rq(dq)}”</i>")
     cleanup(ctx, g)
-    sent = False
-    if winner and not (g.ai and winner.uid == g.ai_uid):  # the winner's profile picture with the result as its caption
+    sent = await say_rich(ctx, g.chat_id,
+                          f"<h3>⚔️ 1v1 RESULT</h3>{score_table((p1, p2), winner)}"
+                          f"<p><b>{result}</b></p><p><i>“{rq(dq)}”</i></p>")
+    if not sent and winner and not (g.ai and winner.uid == g.ai_uid):  # the winner's profile picture with the result as its caption
         try:
             photos = await ctx.bot.get_user_profile_photos(winner.uid, limit=1)
             if photos.total_count and photos.photos and len(text) <= 1000:
