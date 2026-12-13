@@ -30,8 +30,12 @@ except Exception as _e:  # pragma: no cover
     make_solo_arena_image, solo_arena_image, _ARENA_IMPORT_ERR = None, None, repr(_e)
 try:  # lobby banners with the host's photo (lobby_banner.py + lobby_*.jpg + lobby_font.ttf)
     from lobby_banner import make_lobby_banner
-except Exception:  # pragma: no cover
+    _missing = [f for f in ("lobby_solo.jpg", "lobby_team.jpg", "lobby_font.ttf")
+                if not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), f))]
+    print("[lobby banner] " + (f"MISSING FILES: {', '.join(_missing)}" if _missing else "ready"), flush=True)
+except Exception as _e:  # pragma: no cover
     make_lobby_banner = None
+    print(f"[lobby banner] NOT LOADED: {_e!r}", flush=True)
 from telegram import InputMediaPhoto
 from telegram import InlineKeyboardMarkup, InlineKeyboardMarkup as Markup, InlineKeyboardButton
 from telegram import Update
