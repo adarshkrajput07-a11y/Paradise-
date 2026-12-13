@@ -28,6 +28,11 @@ try:  # Solo Arena player-list image (solo_arena_image.py + assets/); the bot st
     _ARENA_IMPORT_ERR = None
 except Exception as _e:  # pragma: no cover
     make_solo_arena_image, solo_arena_image, _ARENA_IMPORT_ERR = None, None, repr(_e)
+try:  # lobby banners with the host's photo (lobby_banner.py + lobby_*.jpg + lobby_font.ttf)
+    from lobby_banner import make_lobby_banner
+except Exception:  # pragma: no cover
+    make_lobby_banner = None
+from telegram import InputMediaPhoto
 from telegram import InlineKeyboardMarkup, InlineKeyboardMarkup as Markup, InlineKeyboardButton
 from telegram import Update
 from telegram.ext import ExtBot
@@ -3172,6 +3177,43 @@ async def again_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 
 # ---------- lobby ----------
+async def lobby_banner_image(ctx, g, mode: str):
+    """Banner for this lobby, or None if it can't be made (the old post is used then)."""
+    if not make_lobby_banner:
+        return None
+    label, photo = g.host_name, None
+    try:
+        chat = await ctx.bot.get_chat(g.host_id)
+        if chat.username:
+            label = f"@{chat.username}"
+    except Exception:
+        pass
+    try:
+        shots = await ctx.bot.get_user_profile_photos(g.host_id, limit=1)
+        if shots.photos:
+            f = await shots.photos[0][-1].get_file()
+            photo = bytes(await f.download_as_bytearray())
+    except Exception:
+        pass
+    try:
+        return await asyncio.to_thread(make_lobby_banner, mode, label, photo)
+    except Exception:
+        logging.getLogger("cricket").exception("lobby banner failed")
+        return None
+
+
+async def send_lobby(ctx, g, mode: str, key: str, text: str, markup=None):
+    buf = await lobby_banner_image(ctx, g, mode)
+    if buf is not None:
+        try:
+            data = buf.getvalue()  # bytes can be re-sent safely if _retry repeats the call
+            return await _retry(ctx.bot.send_photo, g.chat_id, data, caption=text,
+                                parse_mode=HTML, reply_markup=markup)
+        except Exception:
+            logging.getLogger("cricket").exception("lobby banner send failed")
+    return await say_media(ctx, g.chat_id, key, text, markup)
+
+
 async def open_lobby(ctx, g: Game, msg=None):
     g.state = "lobby"
     mode = "🛡 Spam-Free" if g.spam_free else "⚔️ Normal"
@@ -3181,7 +3223,7 @@ async def open_lobby(ctx, g: Game, msg=None):
             f"🙌 Jump in: /joingame\n"
             f"⏳ Entries close in {LOBBY_SECONDS}s (Min: {MIN_PLAYERS} players)\n"
             f"{LINE}\n🛡 Admins: /forcestart to kick off now")
-    if msg and not MEDIA.get("lobby"):
+    if msg and not MEDIA.get("lobby") and not make_lobby_banner:
         await edit_any(msg, text)
     else:
         if msg:
@@ -3189,7 +3231,7 @@ async def open_lobby(ctx, g: Game, msg=None):
                 await msg.delete()
             except Exception:
                 pass
-        await say_media(ctx, g.chat_id, "lobby", text)
+        await send_lobby(ctx, g, "solo", "lobby", text)
     ctx.job_queue.run_once(lobby_warn, LOBBY_SECONDS - 30, data=g.chat_id,
                            name=f"warn:{g.chat_id}")
     ctx.job_queue.run_once(lobby_lock, LOBBY_SECONDS, data=g.chat_id,
@@ -5279,6 +5321,7 @@ async def team_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         g.players.pop(user.id, None)
         ug_drop(user.id, chat_id)
         await q.answer()
+        await refresh_team_lobby(ctx, g)
         await say(ctx, chat_id, f"👋 {link(user.id, user.full_name)} left the lobby.")
 
     elif act == "hv":
@@ -5354,6 +5397,7 @@ async def place(ctx, g: TeamGame, uid: int, name: str, side: str, by_host=False)
             ctx, uid, f"✅ You're in {tname(side)}. I'll DM you here if you're picked to bowl.")
     g.teams[side].append(uid)
     ug_add(uid, g.chat_id)
+    await refresh_team_lobby(ctx, g)
     n = len(g.teams[side])
     head = (f"👑 Host added 👤 {link(uid, name)} to {tname(side)}!" if by_host
             else f"👤 {link(uid, name)} joined {tname(side)}!")
@@ -5366,16 +5410,53 @@ async def place(ctx, g: TeamGame, uid: int, name: str, side: str, by_host=False)
     return text, kb
 
 
+def team_lobby_text(g: TeamGame) -> str:
+    head = (f"<b>【 ✅ TEAM SIGN-UPS ARE LIVE 】</b>\n{LINE}\n"
+            f"⏳ Sign-ups close in <b>{fmt_secs(TEAM_LOBBY_SECONDS)}</b>\n"
+            f"👥 Minimum <b>{MIN_TEAM} players</b> per side\n"
+            + ("🧪 Format: <b>Test Match</b> (2 innings a side, no over limit)\n" if g.test else ""))
+    foot = "\n<i>Tap a team to join. To switch, hit 🚪 Leave Lobby first.</i> 👇"
+
+    def build(width: int, inline: bool) -> str:
+        body = ""
+        for t in "AB":
+            names = [link(u, g.players[u].name[:width]) for u in g.teams[t] if u in g.players]
+            if inline:
+                roster = ", ".join(names) or "—"
+            else:
+                roster = "\n".join(f"{i}. {n}" for i, n in enumerate(names, 1)) or "—"
+            body += f"\n<b>{tname(t)}</b> ({len(names)})\n{roster}\n"
+        return head + body + foot
+
+    # Telegram allows 1024 visible characters in a photo caption, so shorten big rosters
+    for width, inline in ((24, False), (14, False), (10, True), (6, True), (3, True)):
+        text = build(width, inline)
+        seen = html.unescape(re.sub(r"<[^>]+>", "", fancy(text)))
+        if len(seen.encode("utf-16-le")) // 2 <= 1024:
+            break
+    return text
+
+
+async def refresh_team_lobby(ctx, g: TeamGame):
+    """Rewrite the pinned lobby message with the current Team A / Team B names."""
+    if g.state != "lobby" or not g.reg_msg:
+        return
+    text = team_lobby_text(g)
+    for edit, key in ((ctx.bot.edit_message_caption, "caption"), (ctx.bot.edit_message_text, "text")):
+        try:
+            await _retry(edit, chat_id=g.chat_id, message_id=g.reg_msg, parse_mode=HTML,
+                         reply_markup=TEAM_KB, **{key: text})
+            return
+        except Exception as e:
+            if "not modified" in str(e).lower():
+                return
+    logging.getLogger("cricket").warning("Could not update team lobby (chat=%s)", g.chat_id)
+
+
 async def open_team_lobby(ctx, g: TeamGame):
     g.state = "lobby"
     cancel_jobs(ctx, f"tlobby:{g.chat_id}")
-    text = (f"<b>【 ✅ TEAM SIGN-UPS ARE LIVE 】</b>\n{LINE}\n"
-            f"⏳ Sign-ups close in <b>{fmt_secs(TEAM_LOBBY_SECONDS)}</b>\n"
-            f"👥 Minimum <b>{MIN_TEAM} players</b> per side\n"
-            + ("🧪 Format: <b>Test Match</b> (2 innings a side, no over limit)\n" if g.test else "") + "\n"
-            "<i>Tap a team to join — switched sides? Hit 🚪 Leave Lobby and "
-            "pick again before the lock!</i> 👇")
-    m = await say_media(ctx, g.chat_id, "team_lobby", text, TEAM_KB)
+    m = await send_lobby(ctx, g, "team", "team_lobby", team_lobby_text(g), TEAM_KB)
     g.reg_msg = m.message_id
     try:
         await ctx.bot.pin_chat_message(g.chat_id, m.message_id, disable_notification=True)
@@ -5697,6 +5778,7 @@ async def remove_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         if not pending["bench"]:
             g.impact_pending = None
     ug_drop(uid, chat.id)
+    await refresh_team_lobby(ctx, g)
     g.bat_list_shown = g.bowl_list_shown = False  # the next batting / bowling call shows the new list
     _persist_tour(g)  # keep the updated live XI if Railway restarts
     n = len(g.teams[side])
@@ -5797,6 +5879,7 @@ async def shift_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     g.teams[cur].remove(uid)
     g.teams[dest].append(uid)
+    await refresh_team_lobby(ctx, g)
     g.bat_list_shown = g.bowl_list_shown = False
     await say(ctx, chat.id, f"<b>【 🔀 PLAYER SHIFTED 】</b>\n{LINE}\n"
                             f"👤 {link(uid, name)}: {tname(cur)} ➜ {tname(dest)}\n"
@@ -5875,6 +5958,15 @@ async def set_host(ctx, g, uid: int, name: str):
         g.hv = None
         cancel_jobs(ctx, f"thv:{g.chat_id}")
     await say(ctx, g.chat_id, f"👑 <b>HOST CHANGED</b>\n{html.escape(old)} → {link(uid, name)}")
+    if isinstance(g, TeamGame) and g.state == "lobby" and g.reg_msg:
+        buf = await lobby_banner_image(ctx, g, "team")
+        if buf is not None:
+            try:
+                await ctx.bot.edit_message_media(
+                    InputMediaPhoto(buf.getvalue(), caption=team_lobby_text(g), parse_mode=HTML),
+                    chat_id=g.chat_id, message_id=g.reg_msg, reply_markup=TEAM_KB)
+            except Exception:
+                logging.getLogger("cricket").warning("Could not redraw lobby banner", exc_info=True)
 
 
 HV_KB = Markup([[Btn("🗳 Vote", callback_data="t:hv")]])
@@ -7823,13 +7915,36 @@ def _team_plain(g: TeamGame, side: str) -> str:
 
 
 def _score_pic_key(g: TeamGame, final: bool):
-    return (final, g.innings, g.bat, g.score, g.wkts, g.balls,
+    return (final, g.innings, g.bat, g.score, g.wkts, g.balls, g.striker, g.non_striker, g.bowler,
             tuple(_team_innings(g, t) for t in "AB"))
+
+
+def _live_card_data(g: TeamGame, final: bool) -> dict:
+    other_side = "B" if g.bat == "A" else "A"
+    batters = []
+    for uid in (g.striker, g.non_striker):
+        p = g.players.get(uid)
+        if p and uid not in g.out:
+            batters.append({"name": p.name, "r": p.runs, "b": p.balls, "4": p.fours, "6": p.sixes})
+    p = None if final else g.players.get(g.bowler)
+    win, proj = win_forecast(g)
+    other = _team_innings(g, other_side)
+    return {"final": final, "innings": g.innings, "bat": _team_plain(g, g.bat),
+            "bowl": _team_plain(g, other_side), "score": g.score, "wkts": g.wkts, "balls": g.balls,
+            "overs": g.overs, "target": g.target if g.innings == 2 else None,
+            "batters": batters, "win": win, "proj": round(proj),
+            "other": (other[0], other[1]) if other else None,
+            "bowler": {"name": p.name, "b": p.balls_bowled, "r": p.runs_conceded, "w": p.wickets} if p else None}
 
 
 def _score_pic_sync(g: TeamGame, final: bool):
     if g.test:  # the score picture is drawn for a fixed number of overs
         return None
+    try:
+        import live_card
+        return live_card.make_live_card(_live_card_data(g, final))
+    except Exception:  # missing file or a drawing error: fall back to the old picture
+        logging.getLogger("cricket").exception("live score card failed")
     try:
         import score_card
     except ImportError:
