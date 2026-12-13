@@ -874,7 +874,7 @@ def owner_ok(update, strict: bool = False) -> bool:
 
 
 # ---------- Play Zone (its own setting: not linked with auction or registration groups) ----------
-PLAYZONE_LINK = "https://t.me/+2QKC82TNZSk0YjNl"  # Play Zone group (change with /setplayzone)
+PLAYZONE_LINK = "https://t.me/+j9n2TqJmGBNlMTg1"  # Play Zone group (change with /setplayzone)
 CHANNEL_LINK = "https://t.me/MatrixXParadise"  # welcome-message Channel button (change with /setchannel)
 
 
@@ -5158,8 +5158,8 @@ async def impact_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def rebat_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     g = tgames.get(update.effective_chat.id)
     club = _club_rules(g) if g else None
-    if not g or not (g.tour or club) or g.state not in PLAY_STATES:
-        await update.message.reply_text("/rebat is available only in a live tournament or club match.")
+    if not g or g.state not in PLAY_STATES or (g.test and not (g.tour or club)):
+        await update.message.reply_text("/rebat is available in a live team match (not Test Match mode).")
         return
     if g.so:
         await update.message.reply_text("🔁 /rebat can't be used during a Super Over.")
@@ -5177,7 +5177,7 @@ async def rebat_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             if ir["either_or"] and getattr(g, "impact_count", {}).get(g.bat, 0) > 0:
                 await update.message.reply_text("Your team used Impact — with 'Either one only', Rebat is no longer available.")
                 return
-        elif not club["rebat"]:
+        elif club and not club["rebat"]:
             await update.message.reply_text("Rebat is OFF for club matches (the owner can turn it on in /clubsetup).")
             return
         if update.effective_user.id != g.host_id and not tour_host_ok(g, update.effective_user.id) \
@@ -6884,7 +6884,12 @@ async def team_shot(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         if shot == 0 and hattrick_ball(g, g.bowler):  # hat-trick ball: 1-6 only
             await update.message.reply_text("🎩 Hat-trick ball! Bat from 1-6")
             return  # the timer keeps running
-        await t_resolve(ctx, g, shot)
+        if g.real:
+            # Real Cricket: the DRS prompt waits for a button press. Updates are handled one at a time, so the
+            # ball must resolve in the background or the review button could never be processed.
+            ctx.application.create_task(t_resolve(ctx, g, shot))
+        else:
+            await t_resolve(ctx, g, shot)
     elif g.spam_free:  # keep the chat clean
         try:
             await update.message.delete()
