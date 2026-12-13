@@ -3206,6 +3206,27 @@ async def lobby_banner_image(ctx, g, mode: str):
         return None
 
 
+async def bannercheck_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """/bannercheck - owner only: try to send the lobby banner and say exactly what goes wrong."""
+    user, msg = update.effective_user, update.message
+    if user.id not in OWNER_IDS:
+        return
+    folder = os.path.dirname(os.path.abspath(__file__))
+    lines = ["Banner check (version 1)", f"Folder: {folder}"]
+    for name in ("lobby_banner.py", "lobby_solo.jpg", "lobby_team.jpg", "lobby_font.ttf"):
+        path = os.path.join(folder, name)
+        lines.append(f"{name}: " + (f"{os.path.getsize(path)} bytes" if os.path.exists(path) else "MISSING"))
+    try:
+        import lobby_banner
+        data = lobby_banner.make_lobby_banner("solo", user.full_name).getvalue()
+        lines.append("Drawing: OK")
+        await msg.reply_photo(data, caption="Banner test")
+        lines.append("Sending: OK")
+    except Exception as e:
+        lines.append(f"ERROR: {type(e).__name__}: {e}")
+    await msg.reply_text("\n".join(lines))
+
+
 async def send_lobby(ctx, g, mode: str, key: str, text: str, markup=None):
     buf = await lobby_banner_image(ctx, g, mode)
     if buf is not None:
@@ -8584,6 +8605,7 @@ def main():
     app.add_handler(CommandHandler("setover", setover_cmd, filters=grp))
     app.add_handler(CommandHandler("changeover", changeover_cmd, filters=grp))
     app.add_handler(CommandHandler("score", score_cmd, filters=grp))
+    app.add_handler(CommandHandler("bannercheck", bannercheck_cmd))
     app.add_handler(CommandHandler("graph", graph_cmd, filters=grp))
     app.add_handler(CommandHandler("testgraph", testgraph_cmd))
     app.add_handler(CommandHandler("solo_score", solo_score_cmd, filters=grp))
