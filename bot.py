@@ -2042,26 +2042,37 @@ def _pk_values(r: dict) -> list:
     ]
 
 
-def _card_bg_blend(img, bg_bytes: bytes):
-    """Puts a bought background behind the poster. The poster is laid over the picture in 'screen' mode, so every glowing
-    line, plate and text stays and the picture shows through the dark parts. The picture is dimmed (and darkened more
-    under the stat tiles) so the numbers stay easy to read."""
+def _card_bg_base(bg_bytes: bytes):
+    """Card for a bought background: only that picture, with pink boxes behind the stats (no pink poster)."""
     import io
-    from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
-    W, H = img.size
-    bg = ImageOps.fit(Image.open(io.BytesIO(bg_bytes)).convert("RGB"), (W, H), Image.LANCZOS, centering=(0.5, 0.3))
-    bg = ImageEnhance.Brightness(bg).enhance(0.62)
-    bg = ImageChops.multiply(bg, Image.new("RGB", (W, H), (255, 205, 255)))  # a little purple so it sits in the poster
-    shade = Image.new("L", (W, H), 0)
-    sd = ImageDraw.Draw(shade)
+    from PIL import Image, ImageDraw, ImageOps
+    W, H = 1672, 941
+    img = ImageOps.fit(Image.open(io.BytesIO(bg_bytes)).convert("RGB"), (W, H), Image.LANCZOS,
+                       centering=(0.5, 0.3)).convert("RGBA")
+    lay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+
+    def box(xy, radius=22):
+        d.rounded_rectangle(xy, radius=radius, fill=(120, 0, 100, 185), outline=(255, 60, 210, 255), width=3)
+
     for x0, x1 in _PK_COLS:
         for y0, y1 in _PK_TILE_Y:
-            sd.rounded_rectangle([x0, y0, x1, y1], radius=26, fill=150)
-    sd.rectangle([55, 782, 1170, 858], fill=110)  # progress bar + footer text
-    shade = shade.filter(ImageFilter.GaussianBlur(6))
-    bg = Image.composite(ImageEnhance.Brightness(bg).enhance(0.45), bg, shade)
-    out = ImageChops.screen(img.convert("RGB"), bg)
-    return out.convert("RGBA")
+            box([x0, y0, x1, y1])
+    box([80, 22, 300, 66])         # UID
+    box([430, 212, 778, 278])      # name
+    box([950, 30, 1176, 166])      # jersey
+    box([60, 720, 1170, 864])      # form, XP bar, footer
+    box([1290, 660, 1572, 758])    # tier + level
+    d.ellipse([1227, 267, 1635, 651], outline=(255, 60, 210, 255), width=8)  # photo ring
+    img.alpha_composite(lay)
+
+    labels = (("RUNS", "S/R", "HIGHEST", "4s / 6s"), ("AVERAGE", "50s / 100s", "MOM", "DUCKS"),
+              ("WICKETS", "HAT-TRICKS", "BALLS", "BOWLING AVG"), ("ECONOMY", "WIN RATE", "RUNS CONC.", "BOWL SR"))
+    for (x0, x1), names in zip(_PK_COLS, labels):
+        for (y0, y1), label in zip(_PK_TILE_Y, names):
+            _poster_text(img, ((x0 + x1) // 2, y1 - 19), label, 22, (255, 185, 240), maxw=x1 - x0 - 30,
+                         italic=False, stroke=None)
+    return img
 
 
 def _card_png(r: dict, uid: int, name: str, lvl: int, cur: int, tier: str, role: str,
@@ -2072,19 +2083,27 @@ def _card_png(r: dict, uid: int, name: str, lvl: int, cur: int, tier: str, role:
     import io
     from PIL import Image, ImageDraw, ImageFilter, ImageOps
     tpl = next((p for p in _CARD_TEMPLATE_PATHS if os.path.exists(p)), None)
-    if tpl is None:
+    img = None
+    if bg:
+        try:
+            img = _card_bg_base(bg)
+        except Exception:
+            logging.getLogger("cricket").exception("card background failed, using the poster's own")
+    custom = img is not None
+    if not custom and tpl is None:
         return _card_png_classic(r, uid, name, lvl, cur, tier, role, streak, jersey, avatar, country)
-    img = Image.open(tpl).convert("RGBA")
-    W, H = img.size
+    if not custom:
+        img = Image.open(tpl).convert("RGBA")
+    erase = (lambda *a, **k: None) if custom else _patch  # nothing is pre-printed on a bought background
     WHITE = (255, 255, 255)
     PURPLE = (92, 8, 96)  # outline colour of the big lettering
 
     # ---- header: UID, name (any characters), jersey number
-    _patch(img, (86, 28, 294, 60), feather=6)
+    erase(img, (86, 28, 294, 60), feather=6)
     _poster_text(img, (186, 44), f"UID • {uid}", 27, WHITE, maxw=200, stroke=None)
-    _patch(img, (440, 222, 768, 268), feather=8)
+    erase(img, (440, 222, 768, 268), feather=8)
     _poster_text(img, (603, 245), _card_upper(name or "PLAYER"), 50, WHITE, maxw=320, stroke=(3, PURPLE), minsize=22)
-    _patch(img, (958, 30, 1168, 162), feather=6)
+    erase(img, (958, 30, 1168, 162), feather=6)
     _poster_text(img, (1064, 98), f"#{jersey}" if jersey is not None else "#--", 128, WHITE, maxw=190,
                  stroke=(5, PURPLE), minsize=44)
 
@@ -2092,17 +2111,21 @@ def _card_png(r: dict, uid: int, name: str, lvl: int, cur: int, tier: str, role:
     for (x0, x1), vals in zip(_PK_COLS, _pk_values(r)):
         cx = (x0 + x1) // 2
         for (y0, y1), val in zip(_PK_ROWS, vals):
-            _patch(img, (x0 + 22, y0 - 5, x1 - 22, y1 + 4), feather=3)
-            _poster_text(img, (cx, (y0 + y1) // 2 + 1), val, 52, WHITE, maxw=x1 - x0 - 60, italic=False,
+            erase(img, (x0 + 22, y0 - 5, x1 - 22, y1 + 4), feather=3)
+            _poster_text(img, (cx, (y0 + y1) // 2 + (4 if custom else 1)), val, 46 if custom else 52, WHITE, maxw=x1 - x0 - 60, italic=False,
                          stroke=(2, (45, 0, 45)), minsize=24)
 
     # ---- form lights: the old ones are erased here, the new ones are drawn after the background (below)
-    _patch(img, (166, 728, 430, 780), feather=6)
+    erase(img, (166, 728, 430, 780), feather=6)
 
     # ---- XP bar: the template's bar is redrawn so that it shows this player's XP of the level (cur / 1000)
-    track = img.crop((70, 792, 1158, 817))
-    fill_col = track.crop((500, 0, 501, 25))    # a clean column of the printed "full" part
-    empty_col = track.crop((980, 0, 981, 25))   # a clean column of the printed "empty" part
+    if custom:
+        fill_col = Image.new("RGBA", (1, 25), (255, 60, 210, 255))
+        empty_col = Image.new("RGBA", (1, 25), (50, 5, 60, 255))
+    else:
+        track = img.crop((70, 792, 1158, 817))
+        fill_col = track.crop((500, 0, 501, 25))    # a clean column of the printed "full" part
+        empty_col = track.crop((980, 0, 981, 25))   # a clean column of the printed "empty" part
     bw = 1158 - 70
     fw = 0 if cur <= 0 else max(16, min(bw, int(bw * cur / 1000)))
     bar = Image.new("RGBA", (bw, 25))
@@ -2117,7 +2140,7 @@ def _card_png(r: dict, uid: int, name: str, lvl: int, cur: int, tier: str, role:
     img.paste(bar, (70, 792), m.resize((bw, 25), Image.LANCZOS))
 
     # ---- footer line
-    _patch(img, (96, 822, 720, 850), feather=5)
+    erase(img, (96, 822, 720, 850), feather=5)
     foot = f"XP {cur}/1000  •  {r['matches']} MATCHES  •  {r['wins']} WINS  •  CASH {cash_total(uid, r):,}"
     fs = 25
     while fs > 14 and _mixed_width(foot, fs, True) > 1040:
@@ -2125,18 +2148,11 @@ def _card_png(r: dict, uid: int, name: str, lvl: int, cur: int, tier: str, role:
     _poster_text(img, (101 + _mixed_width(foot, fs, True) / 2, 836), foot, fs, WHITE, italic=False, stroke=None)
 
     # ---- plate + level under the photo
-    _patch(img, (1296, 662, 1566, 705), feather=6)
+    erase(img, (1296, 662, 1566, 705), feather=6)
     _poster_text(img, (1430, 684), (f"#{jersey} - " if jersey is not None else "") + tier.upper(), 40, WHITE,
                  maxw=250, stroke=(3, (60, 0, 60)), minsize=20)
-    _patch(img, (1374, 722, 1488, 754), feather=4)
+    erase(img, (1374, 722, 1488, 754), feather=4)
     _poster_text(img, (1430, 738), f"LEVEL {lvl}", 27, (222, 170, 255), maxw=106, stroke=(2, (50, 0, 60)), minsize=14)
-
-    # ---- a bought background goes behind everything (screen blend), the profile picture is added on top
-    if bg:
-        try:
-            img = _card_bg_blend(img, bg)
-        except Exception:
-            logging.getLogger("cricket").exception("card background failed, using the poster's own")
 
     # ---- form lights (last 5 results, oldest first)
     form = (r.get("form") or "")[-5:]
@@ -2153,7 +2169,8 @@ def _card_png(r: dict, uid: int, name: str, lvl: int, cur: int, tier: str, role:
     # ---- round profile picture inside the frame (the template's sample photo is covered)
     cx, cy, R = 1431, 459, 180
     d = ImageDraw.Draw(img)
-    d.ellipse([cx - 198, cy - 186, cx + 198, cy + 186], fill=(24, 2, 38))  # frame opening: hides the sample photo's edges
+    if not custom:
+        d.ellipse([cx - 198, cy - 186, cx + 198, cy + 186], fill=(24, 2, 38))  # frame opening: hides the sample photo's edges
     pic = None
     if avatar:
         try:
