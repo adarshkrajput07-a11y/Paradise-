@@ -88,7 +88,7 @@ PICK_WARN_AT = [30, 15, 5]  # same warning points while a captain is picking
 AUCTION_BACKUP_FILES = ("auction_media_config.json", "auction_sudo.json",
                         "auction_tournament.json", "auction_squads.json", "auction_state.json", "playzone.json",
                         "cricket_tournaments.json", "cricket_clubs.json", "live_tournament_team_matches.json",
-                        "cash.json", "banned.json")
+                        "cash.json", "banned.json", "modestats.json")
 TIMEOUT_PENALTY = 6  # runs deducted from a team when its batter/bowler times out
 # Tournament matches: the captain gets 150 s to send a new batter / bowler (warnings at 90, 60, 30 and 15 s left)
 TOUR_PICK_TIMEOUT = 150
@@ -164,6 +164,13 @@ ALIASES.update({
     "partnership150": "partnership_150", "150partnership": "partnership_150", "pship150": "partnership_150",
     "partnership200": "partnership_200", "200partnership": "partnership_200", "pship200": "partnership_200",
     "usercard": "user_card",
+    # Usercard backgrounds sold in /shop: reply to a photo with /addfile smriti (or harmanpreet, jemimah, perry, bell)
+    "smriti": "cardbg_smriti", "smritimandhana": "cardbg_smriti", "mandhana": "cardbg_smriti",
+    "harmanpreet": "cardbg_harmanpreet", "harmanpreetkaur": "cardbg_harmanpreet", "harman": "cardbg_harmanpreet",
+    "jemimah": "cardbg_jemimah", "jemimahrodrigues": "cardbg_jemimah", "jemimahrodriguez": "cardbg_jemimah",
+    "perry": "cardbg_perry", "ellyse": "cardbg_perry", "ellyseperry": "cardbg_perry",
+    "elyse": "cardbg_perry", "elyseperry": "cardbg_perry",
+    "bell": "cardbg_bell", "lauren": "cardbg_bell", "laurenbell": "cardbg_bell",
     # Auction mode media (/addfile aucsold ...): welcome banner, registration, sets, intro video,
     # new-set banner, SOLD / UNSOLD GIFs, final GIF, default player picture
     "aucwelcome": "auc_welcome", "aucregister": "auc_register", "aucsets": "auc_sets",
@@ -195,6 +202,7 @@ ALIASES.update({
 MEDIA_KEYS = list(dict.fromkeys(ALIASES.values()))
 KEY_HELP = ("0-6, wicket, duck, hattrick, fifty, century, 150, 200, welcome, groupwelcome, "
             "lobby, arena, bowling, facetheball, newbatter, newbowler, scorecard, potm, usercard, "
+            "smriti, harmanpreet, jemimah, perry, bell (shop backgrounds), "
             "1v1, teamlobby, teamarena, captain, aucwelcome, aucregister, aucsets, aucintro, auclive, "
             "aucbid, aucsold, aucunsold, auctrophy, aucplayer, tourwelcome, tourtable, tourlineup, "
             "tourstart, tourresult, toursuper, tourplayoffs, tourfinal, tourchampion, tourorange, "
@@ -613,7 +621,7 @@ HELP_TEXT = ("<b>【 📖 PLAYER GUIDE 】</b>\n" + LINE + "\n"
              "/orangecap · /purplecap · /mvprace\n/addtourruns · /addtourwicket · fix a player's stats (host)\n/declare · close an innings\n/forfeit · give up a match</blockquote>"
              "💵 <b>Wallet</b>\n<blockquote>/balance · your Cash\n"
              "/give [amount] · send Cash to a player (reply)\n"
-             "/cashranking · richest players</blockquote>"
+             "/cashranking · richest players\n/shop · buy a Usercard background</blockquote>"
              "👤 <b>Your Profile</b>\n<blockquote>/usercard · your stats card\n/jersey [0-99] · take your jersey number\n/country · choose your country (shown on your card)\n/mytimezone · see match times in your own time</blockquote>")
 
 
@@ -973,6 +981,10 @@ async def addfile(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text("Reply to a photo/video/GIF with /addfile "
                              f"{parts[1]}, or send the media with that caption.")
         return
+    is_bg = key.startswith("cardbg_")
+    if is_bg and not val.startswith("photo:"):
+        await msg.reply_text("🖼 A Usercard background must be a photo (not a video or GIF). Send it as a photo.")
+        return
     files = MEDIA.setdefault(key, [])
     if val in files:
         await msg.reply_text(f"That file is already saved for <b>{key}</b>.", parse_mode=HTML)
@@ -980,6 +992,13 @@ async def addfile(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     files.append(val)
     save_media_file()
     await auto_backup(ctx)
+    if is_bg:
+        nm = CARD_BGS.get(key[len("cardbg_"):], key)
+        extra = (f"\nℹ️ The FIRST photo saved is the one used. To replace it: /delfile {parts[1]} and add the new one."
+                 if len(files) > 1 else "")
+        await msg.reply_text(f"✅ Saved as the <b>{html.escape(nm)}</b> Usercard background. "
+                             f"It is now in /shop for {CARD_BG_PRICE:,} 💵.{extra}", parse_mode=HTML)
+        return
     await msg.reply_text(f"✅ Saved for <b>{key}</b> (file #{len(files)}). "
                          f"It now has <b>{len(files)}</b> file{'s' if len(files) != 1 else ''}; "
                          "one is sent at random each time.", parse_mode=HTML)
@@ -1407,6 +1426,40 @@ async def balance_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         parse_mode=HTML)
 
 
+# ---------- per-mode stats (the /usercard buttons: Solo / Team / Tournament) ----------
+# Overall stats live in STORE as before. This keeps the same numbers split by where they were earned.
+MODE_LABELS = {"all": "📊 Overall", "solo": "🥇 Solo", "team": "👥 Team", "tour": "🏆 Tournament"}
+MODE_STATS = STORE.load_json("modestats", {})   # {"<uid>": {"solo": {...}, "team": {...}, "tour": {...}}}
+_MODE_COUNTERS = ("runs", "balls", "innings", "fours", "sixes", "fifties", "hundreds", "ducks", "wkts",
+                  "bowl_balls", "conceded", "hattricks", "matches", "wins", "orange", "purple", "potm", "xp", "gems")
+
+
+def _mode_blank(name: str = "") -> dict:
+    return {**{k: 0 for k in _MODE_COUNTERS}, "hs": 0, "best_w": 0, "best_r": 0, "form": "", "name": name}
+
+
+def mode_stats_add(updates, kind):
+    """Called by save_match(): adds one finished match to each player's solo / team / tournament record."""
+    if kind not in ("solo", "team", "tour"):
+        return
+    try:
+        for u in updates:
+            rec = MODE_STATS.setdefault(str(u["uid"]), {}).setdefault(kind, _mode_blank())
+            inc = u["inc"]
+            for k in _MODE_COUNTERS:
+                rec[k] = rec.get(k, 0) + inc.get(k, 0)
+            rec["name"] = u["name"]
+            rec["hs"] = max(rec.get("hs", 0), u["hs"])
+            w, c = inc["wkts"], inc["conceded"]
+            if w > rec["best_w"] or (w and w == rec["best_w"] and c < rec["best_r"]):
+                rec["best_w"], rec["best_r"] = w, c
+            rec["form"] = (rec.get("form", "") + ("W" if inc["wins"] else "L"))[-5:]
+        STORE.save_json("modestats", MODE_STATS)
+        backup_soon()
+    except Exception as e:  # never break the game because of this
+        print("[modestats] could not save:", e)
+
+
 def save_match(ps, orange, purple, potm, winners=None, chat_id=None, kind=None):
     """Write one finished match into the database (MongoDB or stats.db).
     Solo: winner = player of the match. Team: winners = set of winning uids."""
@@ -1444,6 +1497,7 @@ def save_match(ps, orange, purple, potm, winners=None, chat_id=None, kind=None):
         STORE.update_matches(updates)
     except Exception as e:  # never break the game because the database hiccuped
         print("[store] could not save match stats:", e)
+    mode_stats_add(updates, kind)
     return "\n".join(lines)
 
 
@@ -1918,8 +1972,9 @@ def _card_png_classic(r: dict, uid: int, name: str, lvl: int, cur: int, tier: st
 
 
 # ---------- /usercard: the Cricket Paradise Bot poster-style card ----------
-_CARD_TEMPLATE_PATHS = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "usercard_template.png"),
-                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "usercard_template.png")]
+# the pink "Cricket Paradise Bot" poster (assets/usercard_pink.png). An old blue template left in the folder is ignored.
+_CARD_TEMPLATE_PATHS = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "usercard_pink.png"),
+                        os.path.join(os.path.dirname(os.path.abspath(__file__)), "usercard_pink.png")]
 
 
 def _patch(img, box, feather: int = 8):
@@ -1964,9 +2019,55 @@ def _poster_text(img, center, text, size, fill=(255, 255, 255), maxw=None, itali
     img.alpha_composite(lay, (int(center[0] - w / 2), int(center[1] - mid)))
 
 
+# stat tiles of the pink poster: 4 columns x 4 rows. Column = (tile x0, tile x1); the value sits in the upper half of a
+# tile (the label under it is already printed in the template), so only the value is erased and redrawn.
+_PK_COLS = ((70, 330), (345, 608), (622, 888), (902, 1167))
+_PK_ROWS = ((362, 398), (456, 492), (549, 584), (639, 673))  # y-range of the printed value in each row
+_PK_TILE_Y = ((349, 436), (443, 530), (536, 622), (628, 712))  # whole tile, used to darken a custom background
+
+
+def _pk_values(r: dict) -> list:
+    """The 16 tile values, column by column (top -> bottom), in the order the template prints their labels."""
+    avg = r["runs"] / r["innings"] if r["innings"] else 0
+    sr = r["runs"] / r["balls"] * 100 if r["balls"] else 0
+    eco = r["conceded"] / (r["bowl_balls"] / 6) if r["bowl_balls"] else 0
+    wr = r["wins"] / r["matches"] * 100 if r["matches"] else 0
+    bavg = r["conceded"] / r["wkts"] if r["wkts"] else 0
+    bsr = r["bowl_balls"] / r["wkts"] if r["wkts"] else 0
+    return [
+        [f"{r['runs']:,}", f"{sr:.1f}", f"{r['hs']}", f"{r['fours']}/{r['sixes']}"],           # RUNS  S/R  HIGHEST  4s/6s
+        [f"{avg:.1f}", f"{r['fifties']}/{r['hundreds']}", f"{r['potm']}", f"{r['ducks']}"],    # AVERAGE  50s/100s  MOM  DUCKS
+        [f"{r['wkts']}", f"{r['hattricks']}", f"{r['bowl_balls']}", f"{bavg:.1f}"],            # WICKETS  HAT-TRICKS  BALLS  BOWLING AVG
+        [f"{eco:.2f}", f"{wr:.1f}%", f"{r['conceded']:,}", f"{bsr:.1f}"],                      # ECONOMY  WIN RATE  RUNS CONC.  BOWL SR
+    ]
+
+
+def _card_bg_blend(img, bg_bytes: bytes):
+    """Puts a bought background behind the poster. The poster is laid over the picture in 'screen' mode, so every glowing
+    line, plate and text stays and the picture shows through the dark parts. The picture is dimmed (and darkened more
+    under the stat tiles) so the numbers stay easy to read."""
+    import io
+    from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+    W, H = img.size
+    bg = ImageOps.fit(Image.open(io.BytesIO(bg_bytes)).convert("RGB"), (W, H), Image.LANCZOS, centering=(0.5, 0.3))
+    bg = ImageEnhance.Brightness(bg).enhance(0.62)
+    bg = ImageChops.multiply(bg, Image.new("RGB", (W, H), (255, 205, 255)))  # a little purple so it sits in the poster
+    shade = Image.new("L", (W, H), 0)
+    sd = ImageDraw.Draw(shade)
+    for x0, x1 in _PK_COLS:
+        for y0, y1 in _PK_TILE_Y:
+            sd.rounded_rectangle([x0, y0, x1, y1], radius=26, fill=150)
+    sd.rectangle([55, 782, 1170, 858], fill=110)  # progress bar + footer text
+    shade = shade.filter(ImageFilter.GaussianBlur(6))
+    bg = Image.composite(ImageEnhance.Brightness(bg).enhance(0.45), bg, shade)
+    out = ImageChops.screen(img.convert("RGB"), bg)
+    return out.convert("RGBA")
+
+
 def _card_png(r: dict, uid: int, name: str, lvl: int, cur: int, tier: str, role: str,
-              streak: int, jersey, avatar: bytes = None, country: str = None) -> bytes:
-    """1672x941 poster card (assets/usercard_template.png) filled with the player's data.
+              streak: int, jersey, avatar: bytes = None, country: str = None, bg: bytes = None) -> bytes:
+    """1672x941 pink poster (assets/usercard_pink.png) filled with the player's data.
+    `bg` = bytes of a background picture bought in /shop (None = the poster's own stadium).
     Falls back to the old plain card if the template file is missing."""
     import io
     from PIL import Image, ImageDraw, ImageFilter, ImageOps
@@ -1975,103 +2076,120 @@ def _card_png(r: dict, uid: int, name: str, lvl: int, cur: int, tier: str, role:
         return _card_png_classic(r, uid, name, lvl, cur, tier, role, streak, jersey, avatar, country)
     img = Image.open(tpl).convert("RGBA")
     W, H = img.size
-    WHITE, GOLD = (255, 255, 255), (255, 165, 120)
+    WHITE = (255, 255, 255)
+    PURPLE = (92, 8, 96)  # outline colour of the big lettering
 
-    # ---- header: UID, name (any characters), tier/role/level, win streak
-    _patch(img, (132, 38, 343, 64))
-    _poster_text(img, (237, 50), f"UID: {uid}", 27, WHITE, maxw=200, stroke=None)
-    _patch(img, (100, 98, 395, 160))
-    _poster_text(img, (247, 128), _card_upper(name or "PLAYER"), 46, WHITE, maxw=300, stroke=(3, (6, 90, 86)), minsize=20)
-    _patch(img, (112, 166, 392, 196))
-    _poster_text(img, (250, 181), f"{tier} · {role} · LVL {lvl}".upper(), 25, WHITE, maxw=270, stroke=(2, (6, 90, 86)))
-    _patch(img, (150, 216, 345, 249), feather=4)  # the banner stays; only its text changes
-    _poster_text(img, (247, 232), f"{streak} WIN STREAK" if streak >= 2 else "NO ACTIVE STREAK", 28, GOLD,
-                 maxw=185, stroke=(2, (40, 5, 0)))
+    # ---- header: UID, name (any characters), jersey number
+    _patch(img, (86, 28, 294, 60), feather=6)
+    _poster_text(img, (186, 44), f"UID • {uid}", 27, WHITE, maxw=200, stroke=None)
+    _patch(img, (440, 222, 768, 268), feather=8)
+    _poster_text(img, (603, 245), _card_upper(name or "PLAYER"), 50, WHITE, maxw=320, stroke=(3, PURPLE), minsize=22)
+    _patch(img, (958, 30, 1168, 162), feather=6)
+    _poster_text(img, (1064, 98), f"#{jersey}" if jersey is not None else "#--", 128, WHITE, maxw=190,
+                 stroke=(5, PURPLE), minsize=44)
 
-    # ---- jersey number
-    _patch(img, (1026, 62, 1196, 182))
-    _poster_text(img, (1108, 122), f"#{jersey}" if jersey is not None else "#--", 112, WHITE, maxw=150,
-                 stroke=(5, (10, 170, 165)), minsize=40)
+    # ---- stat tiles (the labels are already printed in the template, only the values are redrawn)
+    for (x0, x1), vals in zip(_PK_COLS, _pk_values(r)):
+        cx = (x0 + x1) // 2
+        for (y0, y1), val in zip(_PK_ROWS, vals):
+            _patch(img, (x0 + 22, y0 - 5, x1 - 22, y1 + 4), feather=3)
+            _poster_text(img, (cx, (y0 + y1) // 2 + 1), val, 52, WHITE, maxw=x1 - x0 - 60, italic=False,
+                         stroke=(2, (45, 0, 45)), minsize=24)
 
-    # ---- stat tiles (labels are already in the template)
-    avg_conc = r["conceded"] / r["wkts"] if r["wkts"] else 0
-    sr = r["runs"] / r["balls"] * 100 if r["balls"] else 0
-    eco = r["conceded"] / (r["bowl_balls"] / 6) if r["bowl_balls"] else 0
-    wr = r["wins"] / r["matches"] * 100 if r["matches"] else 0
-    bsr = r["bowl_balls"] / r["wkts"] if r["wkts"] else 0
-    rows = (381, 478, 575, 672)
-    cols = (  # (patch x0, patch x1, centre x, max text width, values top->bottom)
-        (185, 385, 258, 150, [f"{r['runs']:,}", f"{sr:.1f}", f"{r['hs']}", f"{r['fours']}/{r['sixes']}"]),
-        (575, 785, 650, 190, [f"{r['wkts']}", f"{r['hattricks']}", f"{r['bowl_balls']}", f"{avg_conc:.1f}"]),
-        (950, 1150, 1022, 185, [f"{eco:.2f}", f"{wr:.1f}%", f"{r['conceded']:,}", f"{bsr:.1f}"]),
-    )
-    for x0, x1, cx, mw, vals in cols:
-        for cy, val in zip(rows, vals):
-            _patch(img, (x0, cy - 25, x1, cy + 21))
-            _poster_text(img, (cx, cy), val, 46, WHITE, maxw=mw, stroke=None, minsize=22)
+    # ---- form lights: the old ones are erased here, the new ones are drawn after the background (below)
+    _patch(img, (166, 728, 430, 780), feather=6)
+
+    # ---- XP bar: the template's bar is redrawn so that it shows this player's XP of the level (cur / 1000)
+    track = img.crop((70, 792, 1158, 817))
+    fill_col = track.crop((500, 0, 501, 25))    # a clean column of the printed "full" part
+    empty_col = track.crop((980, 0, 981, 25))   # a clean column of the printed "empty" part
+    bw = 1158 - 70
+    fw = 0 if cur <= 0 else max(16, min(bw, int(bw * cur / 1000)))
+    bar = Image.new("RGBA", (bw, 25))
+    bar.paste(empty_col.resize((bw, 25)), (0, 0))
+    if fw:
+        bar.paste(fill_col.resize((fw, 25)), (0, 0))
+        edge = Image.new("RGBA", (6, 25), (255, 190, 250, 255))  # bright tip at the end of the fill
+        edge.putalpha(Image.linear_gradient("L").rotate(90).resize((6, 25)).point(lambda v: 40 + v // 2))
+        bar.alpha_composite(edge, (max(0, fw - 6), 0))
+    m = Image.new("L", (bw * 3, 25 * 3), 0)
+    ImageDraw.Draw(m).rounded_rectangle([0, 0, bw * 3 - 1, 25 * 3 - 1], radius=36, fill=255)
+    img.paste(bar, (70, 792), m.resize((bw, 25), Image.LANCZOS))
+
+    # ---- footer line
+    _patch(img, (96, 822, 720, 850), feather=5)
+    foot = f"XP {cur}/1000  •  {r['matches']} MATCHES  •  {r['wins']} WINS  •  CASH {cash_total(uid, r):,}"
+    fs = 25
+    while fs > 14 and _mixed_width(foot, fs, True) > 1040:
+        fs -= 1
+    _poster_text(img, (101 + _mixed_width(foot, fs, True) / 2, 836), foot, fs, WHITE, italic=False, stroke=None)
+
+    # ---- plate + level under the photo
+    _patch(img, (1296, 662, 1566, 705), feather=6)
+    _poster_text(img, (1430, 684), (f"#{jersey} - " if jersey is not None else "") + tier.upper(), 40, WHITE,
+                 maxw=250, stroke=(3, (60, 0, 60)), minsize=20)
+    _patch(img, (1374, 722, 1488, 754), feather=4)
+    _poster_text(img, (1430, 738), f"LEVEL {lvl}", 27, (222, 170, 255), maxw=106, stroke=(2, (50, 0, 60)), minsize=14)
+
+    # ---- a bought background goes behind everything (screen blend), the profile picture is added on top
+    if bg:
+        try:
+            img = _card_bg_blend(img, bg)
+        except Exception:
+            logging.getLogger("cricket").exception("card background failed, using the poster's own")
 
     # ---- form lights (last 5 results, oldest first)
     form = (r.get("form") or "")[-5:]
     d = ImageDraw.Draw(img)
-    for i, cx in enumerate((285, 340, 396, 452, 508)):
+    for i, cx in enumerate((195, 246, 297, 348, 400)):
         c = form[i] if i < len(form) else ""
-        base = (60, 235, 100) if c == "W" else (240, 60, 60) if c == "L" else (28, 62, 57)
-        d.ellipse([cx - 22, 753, cx + 22, 797], fill=tuple(int(v * 0.55) for v in base))
-        d.ellipse([cx - 19, 756, cx + 19, 794], fill=base)
+        base = (92, 232, 70) if c == "W" else (240, 50, 50) if c == "L" else (70, 30, 84)
+        d.ellipse([cx - 22, 731, cx + 22, 775], fill=(24, 0, 30))                           # dark rim
+        d.ellipse([cx - 19, 734, cx + 19, 772], fill=tuple(int(v * 0.62) for v in base))    # shaded edge
+        d.ellipse([cx - 16, 737, cx + 16, 767], fill=base)
         if c:
-            d.ellipse([cx - 11, 759, cx + 5, 771], fill=tuple(min(255, v + 110) for v in base))  # glossy highlight
+            d.ellipse([cx - 10, 739, cx + 4, 749], fill=tuple(min(255, v + 100) for v in base))  # glossy highlight
 
-    # ---- footer line
-    _patch(img, (126, 826, 1000, 864))
-    foot = f"XP: {cur}/1000  •  {r['matches']} MATCHES  •  {r['wins']} WINS  •  CASH: {cash_total(uid, r):,}"
-    fs = 25
-    while fs > 14 and _mixed_width(foot, fs, True) > 860:
-        fs -= 1
-    wfoot = _mixed_width(foot, fs, True)
-    _poster_text(img, (135 + wfoot / 2 + fs, 845), foot, fs, WHITE, italic=True, stroke=None)
-
-    # ---- round profile picture + caption plate
-    cx, cy, R = 1422, 492, 178
+    # ---- round profile picture inside the frame (the template's sample photo is covered)
+    cx, cy, R = 1431, 459, 180
+    d = ImageDraw.Draw(img)
+    d.ellipse([cx - 198, cy - 186, cx + 198, cy + 186], fill=(24, 2, 38))  # frame opening: hides the sample photo's edges
     pic = None
     if avatar:
         try:
             pic = ImageOps.fit(Image.open(io.BytesIO(avatar)).convert("RGB"), (2 * R, 2 * R), Image.LANCZOS)
         except Exception:
             pic = None
-    if pic is None:  # no picture: first letter on a blue disc
-        pic = Image.new("RGB", (2 * R, 2 * R), (18, 130, 121))
-        _draw_mixed(pic, (R, R), ((name or "?").strip() or "?")[:1].upper(), 190, True, (120, 255, 225), anchor="m")
+    if pic is None:  # no picture: first letter on a purple disc
+        pic = Image.new("RGB", (2 * R, 2 * R), (96, 20, 130))
+        _draw_mixed(pic, (R, R), ((name or "?").strip() or "?")[:1].upper(), 190, True, (255, 170, 250), anchor="m")
     mask = Image.new("L", (2 * R * 3, 2 * R * 3), 0)
     ImageDraw.Draw(mask).ellipse([0, 0, 2 * R * 3 - 1, 2 * R * 3 - 1], fill=255)
     mask = mask.resize((2 * R, 2 * R), Image.LANCZOS)
     img.paste(pic, (cx - R, cy - R), mask)
-    _patch(img, (1335, 682, 1520, 757))
-    _poster_text(img, (1427, 701), (f"#{jersey} - " if jersey is not None else "") + tier.upper(), 34, WHITE,
-                 maxw=170, stroke=(2, (6, 90, 86)), minsize=18)
-    _poster_text(img, (1427, 738), f"LEVEL {lvl}", 25, WHITE, maxw=150, stroke=(2, (6, 90, 86)))
 
     out = io.BytesIO()
     img.convert("RGB").save(out, format="JPEG", quality=93, subsampling=0)
     return out.getvalue()
 
 
-async def user_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    """/user_card - your stats, or reply to someone's message to see theirs."""
-    msg = update.message
-    target = msg.reply_to_message.from_user if msg.reply_to_message else update.effective_user
-    try:
-        r = STORE.get_stats(target.id)
-    except Exception as e:
-        print("[store] could not read stats:", e)
-        r = None
-    if not r or not r["matches"]:
-        await msg.reply_text("Your record is empty. Play your first match! 🏏")
-        return
-    lvl, cur = r["xp"] // 1000 + 1, r["xp"] % 1000
+def _uc_row(uid: int, mode: str, r_all: dict) -> dict:
+    """The stats to show: the overall record, or this player's solo / team / tournament record."""
+    if mode == "all":
+        return r_all
+    row = _mode_blank(r_all["name"])
+    row.update(MODE_STATS.get(str(uid), {}).get(mode) or {})
+    return row
+
+
+def _uc_compose(uid: int, r_all: dict, mode: str) -> dict:
+    """Everything the card picture and the message text need for one mode."""
+    r = _uc_row(uid, mode, r_all)
+    lvl, cur = r_all["xp"] // 1000 + 1, r_all["xp"] % 1000  # level / tier / role belong to the player, not the mode
     pct = cur // 10
     bar = "▰" * (pct // 10) + "▱" * (10 - pct // 10)
     tier = next(t for lim, t in TIERS if lvl < lim)
-    bat_s, bowl_s = r["runs"], r["wkts"] * 8
+    bat_s, bowl_s = r_all["runs"], r_all["wkts"] * 8
     if min(bat_s, bowl_s) and max(bat_s, bowl_s) / min(bat_s, bowl_s) < 2:
         role = "All Rounder"
     else:
@@ -2079,69 +2197,375 @@ async def user_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     avg = r["runs"] / r["innings"] if r["innings"] else 0
     sr = r["runs"] / r["balls"] * 100 if r["balls"] else 0
     eco = r["conceded"] / (r["bowl_balls"] / 6) if r["bowl_balls"] else 0
-    wr = r["wins"] / r["matches"] * 100
+    wr = r["wins"] / r["matches"] * 100 if r["matches"] else 0
     form = "".join("🟢" if c == "W" else "🔴" for c in r["form"]) or "—"
-    name = html.escape(r["name"])
-    text = (
-        f"🏏 <b>CRICKET PARADISE BOT</b>\n\n"
-        f"👤 <b>{name}</b>\n"
-        f"  ✦ Level: {lvl} · Tier: {tier}\n  ✦ Role: {role}\n\n"
-        f"✨ <b>LEVEL {lvl}</b> · {cur} / 1,000 XP\n{bar} {pct}%\n"
-        f"💵 Cash: {cash_total(target.id, r)}\n\n"
-        f"<blockquote>🏏 <b>BATTING</b>\nRuns: {r['runs']} · Avg: {avg:.1f}\n"
-        f"SR: {sr:.1f} · HS: {r['hs']}\n4s: {r['fours']} · 6s: {r['sixes']}\n"
-        f"50s: {r['fifties']} · 100s: {r['hundreds']}\nDucks: {r['ducks']}</blockquote>\n"
-        f"<blockquote>⚾ <b>BOWLING</b>\nWkts: {r['wkts']} · Eco: {eco:.1f}\n"
-        f"Best: {r['best_w']}/{r['best_r']} · Hat-tricks: {r['hattricks']}</blockquote>\n"
-        f"<blockquote>👑 <b>CAREER</b>\nMatches: {r['matches']} · Wins: {r['wins']}\n"
-        f"Win Rate: {wr:.0f}%\n🟠 Orange Cap: {r['orange']}\n🟣 Purple Cap: {r['purple']}\n"
-        f"🌟 POTM Awards: {r['potm']}</blockquote>\n"
-        f"<blockquote>📈 <b>FORM</b>\n{form}</blockquote>")
-    chat_id = update.effective_chat.id
-    jersey = jersey_of(target.id)
-    streak = len(r["form"]) - len(r["form"].rstrip("W")) if r["form"] else 0
-    avatar = None
-    try:  # the person's own profile picture goes in the round frame of the card
-        photos = await ctx.bot.get_user_profile_photos(target.id, limit=1)
-        if photos.total_count and photos.photos:
-            f = await ctx.bot.get_file(photos.photos[0][-1].file_id)
-            avatar = bytes(await f.download_as_bytearray())
-    except Exception:
-        avatar = None
+    name = html.escape(r_all["name"])
+    jersey = jersey_of(uid)
     try:
-        import asyncio
-        try:
-            import profile_mode
-            ctry = profile_mode.country_of(target.id)  # (flag, name) or None
-        except Exception:
-            ctry = None
-        png = await asyncio.to_thread(_card_png, r, target.id, r["name"], lvl, cur, tier, role, streak, jersey, avatar,
-                                      ctry[1] if ctry else None)
-        # the card text stays exactly as before; the picture is the new stats card
-        if jersey is not None:
-            cap = text.replace(f"👤 <b>{name}</b>\n", f"👤 <b>{name}</b> · 👕 <b>#{jersey}</b>\n", 1)
-        else:
-            cap = text
-        if ctry:
-            cap = cap.replace("\n  ✦ Level:", f"\n  ✦ Country: {ctry[0]} {html.escape(ctry[1])}\n  ✦ Level:", 1)
-        if len(cap) <= 1024:
-            await _retry(ctx.bot.send_photo, chat_id, png, caption=cap, parse_mode=HTML)
+        import profile_mode
+        ctry = profile_mode.country_of(uid)  # (flag, name) or None
+    except Exception:
+        ctry = None
+    jtag = f"  ·  👕 <b>#{jersey}</b>" if jersey is not None else ""
+    ctag = f"\n🌍 {ctry[0]} {html.escape(ctry[1])}" if ctry else ""
+    title = MODE_LABELS[mode].split(" ", 1)[1].upper()
+    empty = "" if r["matches"] else "\n<i>No matches played in this mode yet.</i>"
+    text = (
+        f"🏏 <b>C R I C K E T   P A R A D I S E</b>\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"👤 <b>{name}</b>{jtag}{ctag}\n"
+        f"🎖 <b>{tier}</b>  ·  {role}\n\n"
+        f"✨ <b>LEVEL {lvl}</b>   <code>{cur:,} / 1,000 XP</code>\n"
+        f"{bar}  <b>{pct}%</b>\n"
+        f"💵 <b>Cash:</b> {cash_total(uid, r_all)}\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"📌 <b>{title} STATS</b>{empty}\n"
+        f"<blockquote>🏏 <b>BATTING</b>\n"
+        f"▸ Runs <b>{r['runs']}</b>  ▸ Avg <b>{avg:.1f}</b>  ▸ SR <b>{sr:.1f}</b>\n"
+        f"▸ HS <b>{r['hs']}</b>  ▸ 4s <b>{r['fours']}</b>  ▸ 6s <b>{r['sixes']}</b>\n"
+        f"▸ 50s <b>{r['fifties']}</b>  ▸ 100s <b>{r['hundreds']}</b>  ▸ Ducks <b>{r['ducks']}</b></blockquote>\n"
+        f"<blockquote>🎯 <b>BOWLING</b>\n"
+        f"▸ Wkts <b>{r['wkts']}</b>  ▸ Eco <b>{eco:.1f}</b>\n"
+        f"▸ Best <b>{r['best_w']}/{r['best_r']}</b>  ▸ Hat-tricks <b>{r['hattricks']}</b></blockquote>\n"
+        f"<blockquote>👑 <b>CAREER</b>\n"
+        f"▸ Matches <b>{r['matches']}</b>  ▸ Wins <b>{r['wins']}</b>  ▸ Win% <b>{wr:.0f}%</b>\n"
+        f"🟠 Orange Cap <b>{r['orange']}</b>  🟣 Purple Cap <b>{r['purple']}</b>\n"
+        f"🌟 POTM Awards <b>{r['potm']}</b></blockquote>\n"
+        f"📈 <b>FORM</b>  {form}")
+    streak = len(r["form"]) - len(r["form"].rstrip("W")) if r["form"] else 0
+    return {"r": r, "text": text, "lvl": lvl, "cur": cur, "tier": tier, "role": role,
+            "streak": streak, "jersey": jersey, "ctry": ctry}
+
+
+def _uc_keyboard(uid: int, viewer: int, active: str):
+    """Overall / Solo / Team / Tournament buttons under the card. The open one has a dot."""
+    btns = [Btn(("● " if m == active else "") + lbl, callback_data=f"uc:{m}:{uid}:{viewer}")
+            for m, lbl in MODE_LABELS.items()]
+    return Markup([btns[:2], btns[2:]])
+
+
+async def _uc_avatar(bot, uid: int):
+    try:  # the person's own profile picture goes in the round frame of the card
+        photos = await bot.get_user_profile_photos(uid, limit=1)
+        if photos.total_count and photos.photos:
+            f = await bot.get_file(photos.photos[0][-1].file_id)
+            return bytes(await f.download_as_bytearray())
+    except Exception:
+        pass
+    return None
+
+
+async def _uc_png(v: dict, uid: int, avatar, bot=None, bg_key=None):
+    """The card picture. `bot` lets it download the background this player bought in /shop;
+    `bg_key` shows a specific background instead (the shop preview)."""
+    import asyncio
+    ctry = v["ctry"]
+    bg = await _bg_bytes(bot, uid, bg_key) if bot is not None else None
+    return await asyncio.to_thread(_card_png, v["r"], uid, v["r"]["name"], v["lvl"], v["cur"], v["tier"],
+                                   v["role"], v["streak"], v["jersey"], avatar, ctry[1] if ctry else None, bg)
+
+
+async def user_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """/user_card - your stats, or reply to someone's message to see theirs. Buttons switch the mode."""
+    msg = update.message
+    target = msg.reply_to_message.from_user if msg.reply_to_message else update.effective_user
+    try:
+        r_all = STORE.get_stats(target.id)
+    except Exception as e:
+        print("[store] could not read stats:", e)
+        r_all = None
+    if not r_all or not r_all["matches"]:
+        await msg.reply_text("Your record is empty. Play your first match! 🏏")
+        return
+    chat_id = update.effective_chat.id
+    kb = _uc_keyboard(target.id, update.effective_user.id, "all")
+    v = _uc_compose(target.id, r_all, "all")
+    text = v["text"]
+    avatar = await _uc_avatar(ctx.bot, target.id)
+    try:
+        png = await _uc_png(v, target.id, avatar, ctx.bot)
+        if len(text) <= 1024:
+            await _retry(ctx.bot.send_photo, chat_id, png, caption=text, parse_mode=HTML, reply_markup=kb)
         else:  # too long for a caption: picture first, then the full text card
             await _retry(ctx.bot.send_photo, chat_id, png)
-            await say(ctx, chat_id, cap)
+            await say(ctx, chat_id, text, kb)
         return
     except Exception:
         logging.getLogger("cricket").exception("usercard image failed, sending the text card")
     try:  # fallback: the old text card
-        if avatar is not None:
-            await ctx.bot.send_photo(chat_id, avatar, caption=text, parse_mode=HTML)
+        if avatar is not None and len(text) <= 1024:
+            await ctx.bot.send_photo(chat_id, avatar, caption=text, parse_mode=HTML, reply_markup=kb)
             return
     except TelegramError:
         pass
     if MEDIA.get("user_card"):
-        if await say_media(ctx, chat_id, "user_card", text):
+        if await say_media(ctx, chat_id, "user_card", text, kb):
             return
-    await say(ctx, chat_id, text)
+    await say(ctx, chat_id, text, kb)
+
+
+async def user_card_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """The Overall / Solo / Team / Tournament buttons under /usercard."""
+    q = update.callback_query
+    try:
+        _, mode, uid, viewer = q.data.split(":")
+        uid, viewer = int(uid), int(viewer)
+    except ValueError:
+        await q.answer()
+        return
+    if q.from_user.id != viewer:
+        await q.answer("This card is someone else's - send /usercard to open your own.", show_alert=True)
+        return
+    if mode not in MODE_LABELS:
+        await q.answer()
+        return
+    try:
+        r_all = STORE.get_stats(uid)
+    except Exception:
+        r_all = None
+    if not r_all:
+        await q.answer("Stats are not available right now.", show_alert=True)
+        return
+    # already showing this mode? (the open button carries the dot)
+    try:
+        for row in q.message.reply_markup.inline_keyboard:
+            for b in row:
+                if b.callback_data == q.data and b.text.startswith("●"):
+                    await q.answer()
+                    return
+    except Exception:
+        pass
+    await q.answer()
+    v = _uc_compose(uid, r_all, mode)
+    kb = _uc_keyboard(uid, viewer, mode)
+    text = v["text"]
+    try:
+        if q.message.photo:
+            try:
+                avatar = await _uc_avatar(ctx.bot, uid)
+                png = await _uc_png(v, uid, avatar, ctx.bot)  # the picture follows the mode too
+                await q.edit_message_media(InputMediaPhoto(png, caption=text[:1024], parse_mode=HTML),
+                                           reply_markup=kb)
+            except TelegramError as e:
+                if "not modified" in str(e).lower():
+                    return
+                await q.edit_message_caption(caption=text[:1024], parse_mode=HTML, reply_markup=kb)
+        else:
+            await q.edit_message_text(text, parse_mode=HTML, reply_markup=kb)
+    except TelegramError as e:
+        if "not modified" not in str(e).lower():
+            logging.getLogger("cricket").warning("usercard button failed: %s", e)
+
+
+# ---------- /shop: Usercard backgrounds ----------
+CARD_BG_PRICE = 3000
+CARD_BGS = {  # shop key -> name shown in the shop; the photo is saved with  /addfile <key>  (media key "cardbg_<key>")
+    "smriti": "Smriti Mandhana",
+    "harmanpreet": "Harmanpreet Kaur",
+    "jemimah": "Jemimah Rodrigues",
+    "perry": "Ellyse Perry",
+    "bell": "Lauren Bell",
+}
+CARDSHOP = STORE.load_json("cardshop", {})  # {"<uid>": {"own": [keys bought], "use": key in use or ""}}
+_BG_CACHE: dict = {}  # photo file_id -> bytes, so a card does not download its background every time
+
+
+def _cardshop_save():
+    try:
+        STORE.save_json("cardshop", CARDSHOP)
+        backup_soon()
+    except Exception as e:
+        print("[shop] could not save:", e)
+
+
+def _bg_owned(uid) -> list:
+    return list((CARDSHOP.get(str(uid)) or {}).get("own", []))
+
+
+def _bg_active(uid):
+    e = CARDSHOP.get(str(uid)) or {}
+    k = e.get("use")
+    return k if k in CARD_BGS and k in e.get("own", []) else None
+
+
+def _bg_file(key):
+    """file_id of the photo saved with /addfile for this background (the first photo), or None."""
+    for f in MEDIA.get("cardbg_" + key, []):
+        if f.startswith("photo:"):
+            return f[len("photo:"):]
+    return None
+
+
+async def _bg_bytes(bot, uid, key=None):
+    """The picture of the background this player has switched on (or of `key`), as bytes; None = the default card."""
+    key = key or _bg_active(uid)
+    fid = _bg_file(key) if key in CARD_BGS else None
+    if not fid:
+        return None
+    if fid in _BG_CACHE:
+        return _BG_CACHE[fid]
+    try:
+        f = await bot.get_file(fid)
+        data = bytes(await f.download_as_bytearray())
+    except Exception as e:
+        print("[shop] could not download the background:", e)
+        return None
+    if len(_BG_CACHE) >= 12:
+        _BG_CACHE.pop(next(iter(_BG_CACHE)))
+    _BG_CACHE[fid] = data
+    return data
+
+
+def _shop_main(uid: int, is_owner: bool = False):
+    """-> (text, keyboard) of the main shop page."""
+    act, own = _bg_active(uid), _bg_owned(uid)
+    lines = ["🛍 <b>MATRIX SHOP</b>", LINE,
+             f"🖼 <b>Usercard Backgrounds</b> · {CARD_BG_PRICE:,} 💵 each",
+             f"💰 Your Cash: <b>{cash_total(uid):,}</b> 💵", ""]
+    rows, missing = [], []
+    for k, nm in CARD_BGS.items():
+        if not _bg_file(k):
+            st, lbl = "⏳ coming soon", f"⏳ {nm}"
+            missing.append(k)
+        elif k == act:
+            st, lbl = "🟢 in use", f"● {nm} (in use)"
+        elif k in own:
+            st, lbl = "✅ owned", f"✅ {nm}"
+        else:
+            st, lbl = f"🔒 {CARD_BG_PRICE:,} 💵", f"🔒 {nm} · {CARD_BG_PRICE:,}"
+        lines.append(f"▸ <b>{html.escape(nm)}</b> — {st}")
+        rows.append([Btn(lbl, callback_data=f"shop:item:{k}:{uid}")])
+    if act:
+        rows.append([Btn("🎨 Back to the default card", callback_data=f"shop:def:x:{uid}")])
+    lines += ["", "<i>Tap a background to preview, buy or use it. It shows on your /usercard.</i>"]
+    if is_owner and missing:
+        lines.append("🛠 <i>Owner: add the photo with</i> <code>/addfile " + missing[0] + "</code> <i>(reply to a photo)</i>")
+    return "\n".join(lines), Markup(rows)
+
+
+def _shop_item(uid: int, key: str):
+    nm = html.escape(CARD_BGS[key])
+    act, own = _bg_active(uid), _bg_owned(uid)
+    if not _bg_file(key):  # the owner has not added its photo yet
+        return (f"🖼 <b>{nm}</b>\n{LINE}\n⏳ <b>Coming soon</b> - this background is not in the shop yet.",
+                Markup([[Btn("⬅️ Back to the shop", callback_data=f"shop:open:x:{uid}")]]))
+    if key == act:
+        st = "🟢 <b>In use</b> on your card"
+        btns = [[Btn("🎨 Back to the default card", callback_data=f"shop:def:x:{uid}")]]
+    elif key in own:
+        st = "✅ <b>You own this one</b>"
+        btns = [[Btn("✅ Use this background", callback_data=f"shop:use:{key}:{uid}")]]
+    else:
+        st = f"🔒 Price: <b>{CARD_BG_PRICE:,}</b> 💵"
+        btns = [[Btn(f"🛒 Buy · {CARD_BG_PRICE:,} 💵", callback_data=f"shop:cfm:{key}:{uid}")]]
+    btns.append([Btn("👁 Preview on my card", callback_data=f"shop:prev:{key}:{uid}")])
+    btns.append([Btn("⬅️ Back to the shop", callback_data=f"shop:open:x:{uid}")])
+    text = (f"🖼 <b>{nm}</b>\n{LINE}\nA Usercard background.\n{st}\n"
+            f"💰 Your Cash: <b>{cash_total(uid):,}</b> 💵")
+    return text, Markup(btns)
+
+
+def _bg_buy(user, key: str):
+    """-> (ok, message). The Cash check and the payment happen with no await in between."""
+    if key not in CARD_BGS:
+        return False, "🚫 That background does not exist."
+    if not _bg_file(key):
+        return False, "⏳ This background is not in the shop yet."
+    if key in _bg_owned(user.id):
+        return False, "✅ You already own this background."
+    have = cash_total(user.id)
+    if have < CARD_BG_PRICE:
+        return False, f"🚫 Not enough Cash. You have {have:,} 💵 and need {CARD_BG_PRICE:,} 💵."
+    cash_add(user.id, -CARD_BG_PRICE, user.full_name)
+    e = CARDSHOP.setdefault(str(user.id), {"own": [], "use": ""})
+    e["own"].append(key)
+    e["use"] = key  # a new background is switched on straight away
+    _cardshop_save()
+    return True, f"🎉 <b>{html.escape(CARD_BGS[key])}</b> is yours and now shows on your /usercard!"
+
+
+async def shop_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """/shop - buy a background for your /usercard picture."""
+    text, kb = _shop_main(update.effective_user.id, owner_ok(update))
+    await update.message.reply_text(text, parse_mode=HTML, reply_markup=kb)
+
+
+async def shop_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    try:
+        _, act, key, viewer = q.data.split(":")
+        viewer = int(viewer)
+    except ValueError:
+        await q.answer()
+        return
+    user = q.from_user
+    if user.id != viewer:
+        await q.answer("This is someone else's shop - send /shop to open your own.", show_alert=True)
+        return
+    if act in ("item", "cfm", "buy", "use", "prev") and key not in CARD_BGS:
+        await q.answer()
+        return
+    text = kb = None
+    if act == "open":
+        text, kb = _shop_main(user.id, user.id in OWNER_IDS)
+    elif act == "item":
+        text, kb = _shop_item(user.id, key)
+    elif act == "cfm":
+        if key in _bg_owned(user.id) or not _bg_file(key):
+            text, kb = _shop_item(user.id, key)
+        else:
+            nm = html.escape(CARD_BGS[key])
+            text = (f"🛒 <b>Buy {nm}?</b>\n{LINE}\nPrice: <b>{CARD_BG_PRICE:,}</b> 💵\n"
+                    f"Your Cash: <b>{cash_total(user.id):,}</b> 💵")
+            kb = Markup([[Btn("✅ Yes, buy it", callback_data=f"shop:buy:{key}:{user.id}"),
+                          Btn("❌ Cancel", callback_data=f"shop:item:{key}:{user.id}")]])
+    elif act == "buy":
+        ok, msg = _bg_buy(user, key)
+        await q.answer(re.sub(r"<[^>]+>", "", msg)[:190], show_alert=not ok)
+        text, kb = _shop_item(user.id, key)
+        if ok:
+            text = msg + "\n\n" + text
+    elif act == "use":
+        if key in _bg_owned(user.id):
+            CARDSHOP.setdefault(str(user.id), {"own": [], "use": ""})["use"] = key
+            _cardshop_save()
+            await q.answer("✅ Background switched on")
+        else:
+            await q.answer("🔒 Buy it first.", show_alert=True)
+        text, kb = _shop_item(user.id, key)
+    elif act == "def":
+        if str(user.id) in CARDSHOP:
+            CARDSHOP[str(user.id)]["use"] = ""
+            _cardshop_save()
+        await q.answer("🎨 Default card is back")
+        text, kb = _shop_main(user.id, user.id in OWNER_IDS)
+    elif act == "prev":
+        await q.answer("👁 Making your preview...")
+        try:
+            r_all = STORE.get_stats(user.id)
+        except Exception:
+            r_all = None
+        if not r_all:  # no matches yet: preview with an empty record
+            r_all = {**_mode_blank(user.full_name), "xp": 0, "gems": 0, "name": user.full_name}
+        v = _uc_compose(user.id, r_all, "all")
+        avatar = await _uc_avatar(ctx.bot, user.id)
+        try:
+            png = await _uc_png(v, user.id, avatar, ctx.bot, bg_key=key)
+            await _retry(ctx.bot.send_photo, q.message.chat_id, png,
+                         caption=f"👁 Preview · <b>{html.escape(CARD_BGS[key])}</b>", parse_mode=HTML)
+        except Exception:
+            logging.getLogger("cricket").exception("shop preview failed")
+        return
+    else:
+        await q.answer()
+        return
+    if act not in ("buy", "use", "def"):
+        await q.answer()
+    try:
+        await q.edit_message_text(text, parse_mode=HTML, reply_markup=kb)
+    except TelegramError as e:
+        if "not modified" not in str(e).lower():
+            logging.getLogger("cricket").warning("shop page failed: %s", e)
 
 
 async def user_ranks_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -7611,18 +8035,21 @@ async def _send_team_poster(ctx, g, inn, result_html, potm):
     try:
         import match_summary_card as msc
 
+        dismissed = set(g.out) | set(getattr(g, "all_out", set()))
+
         def side(t):
             ps = [g.players[u] for u in g.teams[t] if u in g.players]
-            return ([(p.name, p.runs, p.balls) for p in ps if p.batted],
+            return ([(p.name, p.runs, p.balls, p.uid not in dismissed) for p in ps if p.batted],
                     [(p.name, p.wickets, p.runs_conceded) for p in ps if p.balls_bowled])
         teams = []
-        for t in "AB":
+        first = (g.first or {}).get("team", "A")
+        for t in (first, "B" if first == "A" else "A"):  # batting order, top to bottom
             bat, bowl = side(t)
             teams.append({"name": f"Team {t}", "score": inn[t]["score"], "wkts": inn[t]["wkts"],
                           "balls": inn[t]["balls"], "bat": bat, "bowl": bowl})
         text = html.unescape(re.sub(r"<[^>]+>", "", result_html)).strip()
         png = await asyncio.to_thread(msc.summary_png, "TEAM MATCH", None, teams, text, potm.name,
-                                      "MODE", "TEAM A VS TEAM B")
+                                      club=g.chat_title or "Cricket Paradise")
         await _retry(ctx.bot.send_photo, g.chat_id, png)
     except Exception:
         logging.getLogger("cricket").exception("team match poster failed")
@@ -8895,7 +9322,10 @@ def main():
     app.add_handler(CommandHandler("addfile", addfile))
     app.add_handler(MessageHandler(filters.CaptionRegex(r"^/addfile"), addfile))
     app.add_handler(CommandHandler(["user_card", "usercard"], user_card))
+    app.add_handler(CallbackQueryHandler(user_card_cb, pattern=r"^uc:(all|solo|team|tour):\d+:\d+$"))
     app.add_handler(CommandHandler("jersey", jersey_cmd))
+    app.add_handler(CommandHandler("shop", shop_cmd))
+    app.add_handler(CallbackQueryHandler(shop_cb, pattern=r"^shop:[a-z]+:[a-z0-9_]+:\d+$"))
     app.add_handler(CommandHandler("h2h", h2h_cmd))
     app.add_handler(CommandHandler("botstats", botstats_cmd))
     app.add_handler(CallbackQueryHandler(botstats_cb, pattern=r"^bs:"))
