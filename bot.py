@@ -185,6 +185,12 @@ ALIASES.update({
     "striker": "striker_locked", "strikerlocked": "striker_locked",
     "nonstriker": "non_striker_locked", "nonstrikerlocked": "non_striker_locked",
     "bothbatter": "both_batter", "bothbatters": "both_batter", "bothready": "both_batter",
+    # Real Cricket mode media (/addfile drsout ...): DRS review, OUT, NOT OUT, UMPIRE'S CALL, rain, drinks
+    "drs": "drs_review", "drsreview": "drs_review",
+    "drsout": "drs_out", "drsnotout": "drs_notout",
+    "drsumpire": "drs_umpire", "umpirecall": "drs_umpire", "umpirescall": "drs_umpire",
+    "rain": "rain_break", "rainbreak": "rain_break",
+    "drinks": "drink_break", "drinkbreak": "drink_break",
 })
 MEDIA_KEYS = list(dict.fromkeys(ALIASES.values()))
 KEY_HELP = ("0-6, wicket, duck, hattrick, fifty, century, 150, 200, welcome, groupwelcome, "
@@ -194,7 +200,7 @@ KEY_HELP = ("0-6, wicket, duck, hattrick, fifty, century, 150, 200, welcome, gro
             "tourstart, tourresult, toursuper, tourplayoffs, tourfinal, tourchampion, tourorange, "
             "tourpurple, tourmvp, tourrecords, bowlingsquad, battingsquad, striker, nonstriker, "
             "both_batter, ownerbat, partnership (fallback), partnership30, partnership50, partnership100, "
-            "partnership150, partnership200")
+            "partnership150, partnership200, drs, drsout, drsnotout, drsumpire, rain, drinkbreak")
 MEDIA = STORE.load_json("media", {})  # {"run_4": ["video:<file_id>", "photo:<file_id>"], ...}
 # older saves hold one string per key; every key now holds a list of files
 MEDIA = {k: ([v] if isinstance(v, str) else list(v)) for k, v in MEDIA.items() if v}
@@ -3937,6 +3943,12 @@ SUPER_OVER_WKTS = 2       # wickets that end a Super Over innings
 SUPER_OVER_MAX = 3        # Super Over rounds before the match is finally called a tie
 TEAM_RECOVERY_TIMEOUT = 20
 TEAM_BUSY_RECOVERY_AFTER = 45
+# Real Cricket mode: every dismissal is reviewed (DRS), optional mid-chase rain with DLS, optional drinks break
+DRS_WEIGHTS = (("out", 50), ("notout", 30), ("umpire", 20))   # % chance of each DRS verdict
+DRS_PER_INNINGS = 3    # reviews each batting side gets per innings
+DRS_WAIT = 15          # seconds the batter / captain has to take the review
+RAIN_SECONDS = 30      # how long the rain delay lasts
+DRINK_SECONDS = 60     # drinks break at the innings break (the host can end it with /skipdrinkbreak)
 ICON = {"A": "🔴", "B": "🔵"}
 PLAY_STATES = ("pick_bat", "pick_bowl", "await_bowl", "await_bat", "followon", "busy")
 WAIT_STATES = ("pick_bat", "pick_bowl", "await_bowl", "await_bat", "followon")
@@ -3957,18 +3969,45 @@ def test_rules_text() -> str:
             f"🔁 Follow-on if the first-innings lead is <b>{TEST_FOLLOW_ON}+</b> · a draw only when scores are level")
 
 
+def real_tag(g) -> str:
+    """One line describing the Real Cricket settings ('' for any other mode)."""
+    if not getattr(g, "real", False):
+        return ""
+    bits = ["📺 DRS"] + (["🌧 Rain + DLS"] if g.rain_on else []) + (["🥤 Drink Break"] if g.drink_on else [])
+    return "🏆 <b>Real Cricket Mode</b> · " + " · ".join(bits)
+
+
+def real_opts_text(g) -> str:
+    return (f"👑 <b>HOST:</b> {link(g.host_id, g.host_name)}\n🏆 <b>Real Cricket Mode</b>\n{LINE}\n"
+            f"📺 <b>DRS</b> · when a batter is out, the batter or their captain can take a review "
+            f"(<b>{DRS_PER_INNINGS}</b> per innings)\n"
+            "<blockquote>50% Out · 30% Not Out · 20% Umpire's Call</blockquote>"
+            "🌧 <b>Rain + DLS</b> · rain stops the chase mid-match and the target is revised (needs 3+ overs)\n"
+            f"🥤 <b>Drink Break</b> · {DRINK_SECONDS // 60} min at the innings break, the host can end it with /skipdrinkbreak\n\n"
+            "Choose the extras 👇")
+
+
+def real_opts_kb(g):
+    return Markup([[Btn(f"🌧 Rain + DLS: {'ON ✅' if g.rain_on else 'OFF ❌'}", callback_data="t:rl:rain")],
+                   [Btn(f"🥤 Drink Break: {'ON ✅' if g.drink_on else 'OFF ❌'}", callback_data="t:rl:drink")],
+                   [Btn("✅ Continue", callback_data="t:rl:go"),
+                    Btn("‹ Back", callback_data="t:fmtback")]])
+
+
 HOST_TEXT = "<b>【 👑 HOST SELECTION 】</b>\n" + LINE + "\nStep up and take the host seat 👇"
 HOST_KB = Markup([[Btn("👑 Take Host", callback_data="t:host"),
                    Btn("✕ Cancel", callback_data="t:cancel")]])
 # Step 1 after the host is chosen: the match FORMAT. Step 2 (TMODE_KB): spam-free or normal gameplay.
 TFMT_KB = Markup([[Btn("🏏 Normal Match", callback_data="t:fmt:normal"),
                    Btn("🧪 Test Match", callback_data="t:fmt:test")],
+                  [Btn("🏆 Real Cricket", callback_data="t:fmt:real")],
                   [Btn("‹ Back", callback_data="t:back")]])
 TMODE_KB = Markup([[Btn("🛡 Spam-Free", callback_data="t:gm:spam"),
                     Btn("⚔️ Normal", callback_data="t:gm:normal")],
                    [Btn("‹ Back", callback_data="t:fmtback")]])
 TFMT_TEXT = ("🏏 <b>Normal Mode</b> · limited overs, 1 innings each\n"
-             "🧪 <b>Test Match Mode</b> · 2 innings each, no over limit, 3 lives, follow-on, draws")
+             "🧪 <b>Test Match Mode</b> · 2 innings each, no over limit, 3 lives, follow-on, draws\n"
+             "🏆 <b>Real Cricket Mode</b> · limited overs with 📺 DRS, optional 🌧 rain + DLS and 🥤 drink break")
 TEAM_KB = Markup([[Btn("🔴 Team A · Join", callback_data="t:join:A"),
                    Btn("🔵 Team B · Join", callback_data="t:join:B")],
                   [Btn("🚪 Leave", callback_data="t:leave")]])
@@ -4028,6 +4067,10 @@ class TeamGame:
     so_main: Optional[dict] = None                # the tied normal match: {"first": {...}, "bat": side, score, wkts, balls}
     so_snap: dict = field(default_factory=dict)   # uid -> player stats of the normal match (restored afterwards)
     so_log: list = field(default_factory=list)    # finished Super Over rounds, one line each
+    real: bool = False                            # Real Cricket mode: DRS on every wicket
+    rain_on: bool = False                         # Real Cricket: mid-chase rain + DLS
+    drink_on: bool = False                        # Real Cricket: drinks break at the innings break
+    dls: dict = field(default_factory=dict)       # Real Cricket: rain / DLS state of this match
 
 
 tgames: dict = {}  # chat_id -> TeamGame
@@ -4758,7 +4801,7 @@ def start_dm_kb(ctx):
 
 def cleanup_team(ctx, g: TeamGame):
     ctx.job_queue.run_once(_sweep_job, 0, data=g.chat_id)  # delete any leftover short-lived messages
-    for n in ("tlobby", "tcap", "tover", "ttoss", "tmove", "thv"):
+    for n in ("tlobby", "tcap", "tover", "ttoss", "tmove", "thv", "treal"):
         cancel_jobs(ctx, f"{n}:{g.chat_id}")
     for uid, (_t, amt, _n) in list(g.bets.items()):  # match ended without a result: give stakes back
         cash_add(uid, amt)
@@ -5259,6 +5302,17 @@ async def team_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                        f"👑 <b>HOST:</b> {link(user.id, user.full_name)}\n{LINE}\n"
                        f"{TFMT_TEXT}\n\nSelect the match mode 👇", reply_markup=TFMT_KB)
 
+    elif act == "drs":
+        w = g.__dict__.get("drs_wait")
+        if not w or w["fut"].done():
+            await q.answer("This review is already closed.", show_alert=True)
+            return
+        if user.id not in w["uids"]:
+            await q.answer("Only the dismissed batter or their captain can decide.", show_alert=True)
+            return
+        await q.answer()
+        w["fut"].set_result(parts[2] == "take")
+
     elif act == "cancel":
         if g.state != "host":
             await q.answer("Too late to cancel here. Admins can use /endgame.", show_alert=True)
@@ -5277,6 +5331,7 @@ async def team_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         pick = parts[2] if len(parts) > 2 else ""
         if pick == "test":
             g.test, g.overs = True, 0
+            g.real = g.rain_on = g.drink_on = False
         elif pick.isdigit() and 1 <= int(pick) <= MAX_OVERS:
             g.overs, g.test = int(pick), False
         else:
@@ -5290,30 +5345,50 @@ async def team_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await say(ctx, g.chat_id, test_rules_text())
         await begin_toss(ctx, g)
 
-    elif act in ("back", "gm", "fmt", "fmtback"):
+    elif act in ("back", "gm", "fmt", "fmtback", "rl"):
         if g.state != "mode" or user.id != g.host_id:
             await q.answer("Only the host can use these buttons.", show_alert=True)
             return
         await q.answer()
         if act == "back":
             g.host_id, g.host_name, g.state = None, "", "host"
-            g.test = False
+            g.test = g.real = g.rain_on = g.drink_on = False
             await edit_any(q.message, HOST_TEXT, reply_markup=HOST_KB)
         elif act == "fmtback":
             await edit_any(q.message,
                            f"👑 <b>HOST:</b> {link(g.host_id, g.host_name)}\n{LINE}\n"
                            f"{TFMT_TEXT}\n\nSelect the match mode 👇", reply_markup=TFMT_KB)
         elif act == "fmt":
+            g.real = parts[2] == "real"
             g.test = parts[2] == "test"
+            g.rain_on = g.drink_on = False
             g.overs = 0
-            await edit_any(q.message,
-                           f"👑 <b>HOST:</b> {link(g.host_id, g.host_name)}\n"
-                           f"{'🧪 Test Match Mode' if g.test else '🏏 Normal Mode'}\n{LINE}\n"
-                           "Pick your play style 👇", reply_markup=TMODE_KB)
+            if g.real:  # Real Cricket: choose the extras first, then the play style
+                await edit_any(q.message, real_opts_text(g), reply_markup=real_opts_kb(g))
+            else:
+                await edit_any(q.message,
+                               f"👑 <b>HOST:</b> {link(g.host_id, g.host_name)}\n"
+                               f"{'🧪 Test Match Mode' if g.test else '🏏 Normal Mode'}\n{LINE}\n"
+                               "Pick your play style 👇", reply_markup=TMODE_KB)
+        elif act == "rl":
+            if not g.real:
+                return
+            sub = parts[2] if len(parts) > 2 else ""
+            if sub == "go":
+                await edit_any(q.message,
+                               f"👑 <b>HOST:</b> {link(g.host_id, g.host_name)}\n{real_tag(g)}\n{LINE}\n"
+                               "Pick your play style 👇", reply_markup=TMODE_KB)
+            else:
+                if sub == "rain":
+                    g.rain_on = not g.rain_on
+                elif sub == "drink":
+                    g.drink_on = not g.drink_on
+                await edit_any(q.message, real_opts_text(g), reply_markup=real_opts_kb(g))
         else:
             g.spam_free = parts[2] == "spam"
             await edit_any(q.message, "✅ <b>Match rules saved.</b>"
-                                      + ("\n🧪 <b>Test Match Mode</b>" if g.test else ""))
+                                      + ("\n🧪 <b>Test Match Mode</b>" if g.test else "")
+                                      + (f"\n{real_tag(g)}" if g.real else ""))
             await open_team_lobby(ctx, g)
 
     elif act == "join":
@@ -5439,7 +5514,8 @@ def team_lobby_text(g: TeamGame) -> str:
     head = (f"<b>【 ✅ TEAM SIGN-UPS ARE LIVE 】</b>\n{LINE}\n"
             f"⏳ Sign-ups close in <b>{fmt_secs(TEAM_LOBBY_SECONDS)}</b>\n"
             f"👥 Minimum <b>{MIN_TEAM} players</b> per side\n"
-            + ("🧪 Format: <b>Test Match</b> (2 innings a side, no over limit)\n" if g.test else ""))
+            + ("🧪 Format: <b>Test Match</b> (2 innings a side, no over limit)\n" if g.test else "")
+            + (real_tag(g) + "\n" if g.real else ""))
     foot = "\n<i>Tap a team to join. To switch, hit 🚪 Leave Lobby first.</i> 👇"
 
     def build(width: int, inline: bool) -> str:
@@ -5549,11 +5625,12 @@ async def t_cap_timeout(ctx):
     await after_captains(ctx, g)
 
 
-def overs_kb():
-    """Buttons 1..MAX_OVERS (5 per row) + a Test match button."""
+def overs_kb(real: bool = False):
+    """Buttons 1..MAX_OVERS (5 per row) + a Test match button (not in Real Cricket mode)."""
     btns = [Btn(str(n), callback_data=f"t:ov:{n}") for n in range(1, MAX_OVERS + 1)]
     rows = [btns[i:i + 5] for i in range(0, len(btns), 5)]
-    rows.append([Btn("🧪 Test Match", callback_data="t:ov:test")])
+    if not real:
+        rows.append([Btn("🧪 Test Match", callback_data="t:ov:test")])
     return Markup(rows)
 
 
@@ -5578,7 +5655,7 @@ async def after_captains(ctx, g: TeamGame):
         return
     await say(ctx, g.chat_id,
               f"👑 {link(g.host_id, g.host_name)}, select the match length 👇\n"
-              f"⏳ Defaults to 2 overs in {OVERS_SECONDS}s.", overs_kb())
+              f"⏳ Defaults to 2 overs in {OVERS_SECONDS}s.", overs_kb(g.real))
     ctx.job_queue.run_once(t_over_default, OVERS_SECONDS, data=g.chat_id,
                            name=f"tover:{g.chat_id}")
 
@@ -6161,6 +6238,7 @@ async def setover_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     if ctx.args and ctx.args[0].lower() == "test":
         g.test, g.overs = True, 0
+        g.real = g.rain_on = g.drink_on = False
         if g.state == "overs":
             await say(ctx, chat.id, test_rules_text())
             await begin_toss(ctx, g)
@@ -6442,7 +6520,11 @@ async def begin_match(ctx, g: TeamGame):
                     f"🪙 Toss: {tname(g.toss_winner)} won and chose to "
                     f"{'bat' if g.bat == g.toss_winner else 'bowl'}\n"
                     + (f"🏏 <b>TEST MATCH</b> · 2 innings a side · no over limit | {mode}" if g.test else
-                       f"🎯 <b>{g.overs}</b> over{'s' if g.overs != 1 else ''} a side | {mode}"))
+                       f"🎯 <b>{g.overs}</b> over{'s' if g.overs != 1 else ''} a side | {mode}")
+                    + (f"\n{real_tag(g)}" if g.real else ""))
+    if g.real and g.rain_on and g.overs < 3:
+        g.rain_on = False
+        await say(ctx, g.chat_id, "🌧 Rain + DLS needs at least <b>3 overs</b>, so it is switched off for this match.")
     await prompt_bat(ctx, g)
 
 
@@ -6839,6 +6921,10 @@ async def _t_resolve_impl(ctx, g: TeamGame, shot: int, timed_out: bool = False):
         bat.lives -= 1  # Test: being "out" costs a heart; he only walks off when the last one is gone
         survived = bat.lives > 0
 
+    drs_res = None
+    if g.real and not timed_out and not lives_out and shot == g.bowl_value:
+        drs_res = await real_drs(ctx, g, bat, bowl)  # Real Cricket: batter / captain may review (3 per innings)
+
     if survived:
         bowl.wkt_streak = 0
         _log(g, ovs, 0, bat, bowl, "life lost")
@@ -6847,6 +6933,9 @@ async def _t_resolve_impl(ctx, g: TeamGame, shot: int, timed_out: bool = False):
                   f"⚾ {nm(bowl)} got {nm(bat)}, but she still has hearts left!\n"
                   f"❤️ {hearts(bat)} <b>({bat.lives} left)</b>\n"
                   f"👤 {nm(bat)} carries on · <b>{br}</b> ({bb}b)\n📊 {score_line(g)}")
+    elif drs_res == "notout":  # DRS overturned it: the batter survives, the ball is a dot
+        bowl.wkt_streak = 0
+        _log(g, ovs, 0, bat, bowl, "DRS: not out")
     elif timed_out or lives_out or shot == g.bowl_value:
         g.wkts += 1
         g.out.add(bat.uid)
@@ -6904,7 +6993,7 @@ async def _t_resolve_impl(ctx, g: TeamGame, shot: int, timed_out: bool = False):
         except Exception:
             logging.getLogger("cricket").exception("partnership post failed")
 
-    _worm_rec(g, not survived and (timed_out or lives_out or shot == g.bowl_value))
+    _worm_rec(g, not survived and drs_res != "notout" and (timed_out or lives_out or shot == g.bowl_value))
     over_done = g.balls % 6 == 0
     if over_done:  # ends change, and the bowler is rested
         if g.test:  # a new over: every batter gets his 0s back
@@ -6922,6 +7011,8 @@ async def _t_resolve_impl(ctx, g: TeamGame, shot: int, timed_out: bool = False):
                                      f"🎯 {ov_txt} · <b>{ov_runs}</b> run{'s' if ov_runs != 1 else ''}\n"
                                      f"📊 {score_line(g)}\n📈 {rate_line(g)}{chase_line(g)}</blockquote>")
         await _win_predictor_post(ctx, g)
+        if g.real and await real_rain_check(ctx, g):  # rain stopped play: a timer brings the match back
+            return
     await advance(ctx, g)
 
 
@@ -7001,7 +7092,188 @@ async def end_innings(ctx, g: TeamGame):
     carry, g.carry = g.carry, 0
     reset_innings(g)
     g.score = carry  # penalties earned while bowling count against this innings
+    real_arm(g)
+    if await real_drink_break(ctx, g):  # Real Cricket: a drinks break first, then the chase starts
+        return
     await prompt_bat(ctx, g)
+
+
+# =====================================================================
+#                      REAL CRICKET MODE  (DRS · rain + DLS · drinks break)
+# =====================================================================
+def dls_resource(balls_left: int, wkts_left: int, full_balls: int, wkts_total: int) -> float:
+    """Simplified Duckworth-Lewis resource (0..1): balls left and wickets in hand.
+    Full overs with every wicket in hand = 1.0. Fewer balls or fewer wickets = fewer resources."""
+    import math
+    if balls_left <= 0 or wkts_left <= 0 or full_balls <= 0:
+        return 0.0
+    k = 3.0
+    x = min(balls_left / full_balls, 1.0)
+    w = (wkts_left / max(wkts_total, 1)) ** 0.5
+    return (1 - math.exp(-k * x * w)) / (1 - math.exp(-k))
+
+
+def real_par(g: TeamGame) -> int:
+    """Score the chasing side has to beat: the 1st innings score, or the DLS par after rain."""
+    d = g.dls or {}
+    if g.real and d.get("done"):
+        return int(d["par"])
+    return g.first["score"]
+
+
+async def real_drs(ctx, g: TeamGame, bat, bowl):
+    """Real Cricket: after a dismissal the batter or their captain may take a review (DRS_PER_INNINGS per innings).
+    Verdict: 50% Out, 30% Not Out, 20% Umpire's Call (the on-field OUT stands).
+    Returns None if no review was taken, else 'out' | 'notout' | 'umpire'."""
+    key = (g.so, g.innings)
+    used = g.__dict__.get("drs_used")
+    if not used or used.get("key") != key:
+        used = g.__dict__["drs_used"] = {"key": key, "n": 0}
+    left = DRS_PER_INNINGS - used["n"]
+    if left <= 0:
+        await say(ctx, g.chat_id, f"☝️ <b>OUT!</b> {tname(g.bat)} have no reviews left this innings.")
+        return None
+    cap = g.captains.get(g.bat)
+    fut = asyncio.get_running_loop().create_future()
+    g.__dict__["drs_wait"] = {"fut": fut, "uids": {bat.uid, cap}}
+    prompt = await say(ctx, g.chat_id,
+                       f"☝️ <b>GIVEN OUT!</b>\n{LINE}\n"
+                       f"{nm(bat)} can take a 📺 review (batter or captain).\n"
+                       f"🔢 Reviews left: <b>{left}/{DRS_PER_INNINGS}</b> · ⏳ {DRS_WAIT}s",
+                       Markup([[Btn("📺 Take Review", callback_data="t:drs:take"),
+                                Btn("🚶 Walk Off", callback_data="t:drs:walk")]]))
+    try:
+        take = await asyncio.wait_for(fut, DRS_WAIT)
+    except asyncio.TimeoutError:
+        take = False
+    finally:
+        g.__dict__.pop("drs_wait", None)
+    try:
+        await prompt.delete()
+    except Exception:
+        pass
+    if not take:
+        return None
+    used["n"] += 1
+    verdict = random.choices([k for k, _ in DRS_WEIGHTS], [w for _, w in DRS_WEIGHTS])[0]
+    await say_media(ctx, g.chat_id, "drs_review",
+                    f"📺 <b>【 DRS REVIEW 】</b>\n{LINE}\n"
+                    f"<blockquote>On-field decision: <b>OUT</b>\n"
+                    f"🔍 {nm(bat)} reviews · the third umpire is checking ball tracking and snicko…\n"
+                    f"🔢 Reviews left: <b>{DRS_PER_INNINGS - used['n']}/{DRS_PER_INNINGS}</b></blockquote>")
+    await asyncio.sleep(3)
+    if verdict == "out":
+        await say_media(ctx, g.chat_id, "drs_out",
+                        f"🔴 <b>DRS · OUT!</b>\n{LINE}\nThe replays are clear — {nm(bat)} has to walk.")
+    elif verdict == "umpire":
+        await say_media(ctx, g.chat_id, "drs_umpire",
+                        f"🟠 <b>DRS · UMPIRE'S CALL!</b>\n{LINE}\n"
+                        f"It is only clipping the stumps — the on-field decision of <b>OUT</b> stands.")
+    else:
+        await say_media(ctx, g.chat_id, "drs_notout",
+                        f"🟢 <b>DRS · NOT OUT!</b>\n{LINE}\n"
+                        f"Decision overturned! {nm(bat)} survives · <b>{bs_runs(g, bat)}</b> ({bs_balls(g, bat)}b)\n"
+                        f"📊 {score_line(g)}")
+    return verdict
+
+
+def real_arm(g: TeamGame):
+    """Called when the chase begins: pick the over after which rain will stop play (needs 3+ overs)."""
+    g.dls = {}
+    if g.real and g.rain_on and not g.so and g.first and g.overs >= 3:
+        g.dls = {"rain_over": random.randint(1, g.overs - 2), "done": False}
+
+
+def _real_break_start(ctx, g: TeamGame, kind: str, seconds: int):
+    cancel_jobs(ctx, f"tmove:{g.chat_id}")
+    _drop_warn(ctx, g)
+    g.seq += 1
+    g.state = "busy"
+    g.__dict__["real_break"] = kind
+    g.__dict__["busy_phase"] = "break"
+    g.__dict__.pop("busy_since", None)
+    cancel_jobs(ctx, f"treal:{g.chat_id}")
+    ctx.job_queue.run_once(real_resume_job, seconds, data=g.chat_id, name=f"treal:{g.chat_id}")
+
+
+async def real_drink_break(ctx, g: TeamGame) -> bool:
+    """True if a drinks break was started (the match carries on from a timer or /skipdrinkbreak)."""
+    if not (g.real and g.drink_on) or g.so:
+        return False
+    _real_break_start(ctx, g, "drink", DRINK_SECONDS)
+    await say_media(ctx, g.chat_id, "drink_break",
+                    f"🥤 <b>【 DRINKS BREAK 】</b>\n{LINE}\n"
+                    f"<blockquote>Players take a breather · back in <b>{DRINK_SECONDS // 60} min</b>.\n"
+                    f"Host: /skipdrinkbreak to start the chase right now.</blockquote>")
+    return True
+
+
+async def real_rain_check(ctx, g: TeamGame) -> bool:
+    """End of an over in a Real Cricket chase: if it is the rain over, stop play and revise the target with DLS.
+    True if the match is now waiting for the rain to clear."""
+    d = g.dls or {}
+    if g.innings != 2 or g.so or not d or d.get("done") or g.balls // 6 != d.get("rain_over"):
+        return False
+    orig, full = g.overs, g.overs * 6
+    total = max(wkt_cap(g, g.bat), 1)
+    left = max(total - g.wkts, 0)
+    new_overs = orig - random.randint(1, orig - d["rain_over"] - 1)
+    before = dls_resource(full - g.balls, left, full, total)
+    after = dls_resource(new_overs * 6 - g.balls, left, full, total)
+    r2 = max(1.0 - (before - after), 0.0)  # the chasing side's share of resources (side 1 had 100%)
+    s1 = g.first["score"]
+    old_target, new_target = g.target, int(s1 * r2) + 1
+    d.update(done=True, orig_overs=orig, new_overs=new_overs, orig_target=old_target,
+             par=new_target - 1, r2=r2)
+    g.overs, g.target = new_overs, new_target
+    _real_break_start(ctx, g, "rain", RAIN_SECONDS)
+    need = max(new_target - g.score, 0)
+    await say_media(ctx, g.chat_id, "rain_break",
+                    f"🌧 <b>【 RAIN STOPS PLAY! 】</b>\n{LINE}\n"
+                    f"<blockquote>Heavy rain after over {g.balls // 6}. {tname(g.bat)} are <b>{g.score}/{g.wkts}</b>.\n"
+                    f"⏳ Play resumes in <b>{RAIN_SECONDS}s</b>.</blockquote>"
+                    f"📐 <b>DLS REVISED TARGET</b>\n"
+                    f"• Overs: <b>{orig}</b> → <b>{new_overs}</b>\n"
+                    f"• Target: <b>{old_target}</b> → <b>{new_target}</b> (resources {r2 * 100:.1f}%)\n"
+                    f"🎯 <b>{tname(g.bat)}</b> need <b>{need}</b> from <b>{max(new_overs * 6 - g.balls, 0)}</b> balls")
+    return True
+
+
+async def real_continue(ctx, g: TeamGame):
+    """A rain delay or drinks break is over (timer or /skipdrinkbreak): carry on with the match."""
+    kind = g.__dict__.pop("real_break", None)
+    if not kind or g.state != "busy":
+        return
+    cancel_jobs(ctx, f"treal:{g.chat_id}")
+    g.__dict__.pop("busy_phase", None)
+    if kind == "rain":
+        await say(ctx, g.chat_id, f"☀️ <b>PLAY RESUMES!</b>{chase_line(g)}")
+        if innings_over(g):  # already past the DLS target
+            await end_innings(ctx, g)
+        else:
+            await advance(ctx, g)
+    else:
+        await say(ctx, g.chat_id, f"🏏 <b>Drinks are over!</b> Time for the chase.{chase_line(g)}")
+        await prompt_bat(ctx, g)
+
+
+async def real_resume_job(ctx):
+    g = tgames.get(ctx.job.data)
+    if g:
+        await real_continue(ctx, g)
+
+
+async def skipdrinkbreak_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """/skipdrinkbreak - the host ends the drinks break early (Real Cricket mode)."""
+    msg = update.message
+    g = tgames.get(msg.chat_id)
+    if not g or not g.real:
+        return await msg.reply_text("There is no Real Cricket match running in this group.")
+    if not _may_end(update, g):
+        return await msg.reply_text("🚫 Only the match host can skip the drink break.")
+    if g.__dict__.get("real_break") != "drink":
+        return await msg.reply_text("There is no drink break going on right now.")
+    await real_continue(ctx, g)
 
 
 # =====================================================================
@@ -7437,24 +7709,27 @@ async def t_finish(ctx, g: TeamGame):
             so_winner = g.bat if g.score > f["score"] else f["team"]
         so_text = _so_summary(g, so_winner)
         _so_restore(g)  # back to the normal match's scores, stats and overs
-    elif SUPER_OVER_ON and g.first and g.score == g.first["score"]:
+    elif SUPER_OVER_ON and g.first and g.score == real_par(g):
         await start_super_over(ctx, g)  # the match is tied
         return
     f = g.first
+    par = f["score"] if so_text else real_par(g)  # after rain the DLS par replaces the 1st innings score
     inn = {f["team"]: f, g.bat: {"score": g.score, "wkts": g.wkts, "balls": g.balls}}
     if so_text:
         winner = so_winner
         result = so_text
-    elif g.score > f["score"]:
+    elif g.score > par:
         winner = g.bat
         wk = wkt_cap(g, winner) - g.wkts
         result = (f"🏆 {tname(winner)} won by <b>{wk}</b> wicket{'s' if wk != 1 else ''} "
                   f"({g.overs * 6 - g.balls} balls left)")
-    elif g.score < f["score"]:
+    elif g.score < par:
         winner = f["team"]
-        result = f"🏆 {tname(winner)} won by <b>{f['score'] - g.score}</b> runs"
+        result = f"🏆 {tname(winner)} won by <b>{par - g.score}</b> runs"
     else:
         winner, result = None, "🤝 <b>MATCH TIED!</b>"
+    if g.real and (g.dls or {}).get("done") and not so_text:
+        result += " <i>(DLS method)</i>"
     winners = set(g.teams[winner]) if winner else set()
     g.so_text = so_text  # read by tournament_mode.on_finish
     if winner is None:
@@ -8579,6 +8854,7 @@ def main():
     app.add_handler(CommandHandler("resumematch", resumematch_cmd))
     app.add_handler(CommandHandler("pause", pause_cmd, filters=grp))
     app.add_handler(CommandHandler("resume", resume_cmd, filters=grp))
+    app.add_handler(CommandHandler("skipdrinkbreak", skipdrinkbreak_cmd, filters=grp))
     app.add_handler(CallbackQueryHandler(endgame_cb, pattern=r"^eg:(yes|no):\d+$"))
     app.add_handler(CallbackQueryHandler(
         menu_cb, pattern=r"^(mode|spell|gm|cancel|back|other|mc|soon|auction|help)(:|$)"))
