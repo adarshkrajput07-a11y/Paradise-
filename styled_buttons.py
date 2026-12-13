@@ -2,7 +2,7 @@
 
 Btn(...) works exactly like telegram.InlineKeyboardButton, but adds a colour
 automatically:  blue = primary, green = success, red = danger.
-Blue buttons are shown red (see BLUE_BECOMES; Telegram has no pink).
+BLUE_BECOMES changes the colour used for the blue (primary) buttons.
 Needs python-telegram-bot >= 22.7. On an older version it silently falls back
 to plain grey buttons, so the bot never breaks.
 
@@ -31,7 +31,7 @@ _SUCCESS_TXT = re.compile(
     r"again|deliver|save|add|bid|sold|open|play|done|ok)\b", re.I)
 
 # Colour used instead of blue: "danger" (red), "success" (green) or None (app default).
-BLUE_BECOMES = "danger"
+BLUE_BECOMES = "primary"
 
 _ICONS = {}
 _ENABLED = os.environ.get("BUTTON_ICONS") != "0"  # on by default; BUTTON_ICONS=0 turns it off
