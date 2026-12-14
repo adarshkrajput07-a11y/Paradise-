@@ -206,6 +206,7 @@ MEDIA_SLOTS = {
     "unsold": ("❌ UNSOLD GIF", "when a player gets no bids"),
     "trophy": ("🏆 Final GIF", "end of auction, before the final squads"),
     "player": ("🧢 Default player picture", "player card of anyone with no profile picture"),
+    "lobby": ("🌴 Lobby picture", "the pinned auction lobby card"),
 }
 SLOT_ALIAS = {"default": "player", "noprofile": "player", "profile": "player", "avatar": "player"}
 
@@ -452,6 +453,7 @@ class Auction:
     retentions: int = 0      # retentions per team, the captain not counted
     lobby_id: int | None = None  # message id of the auction lobby card
     lobby_at: float = 0.0        # epoch time the lobby card was last posted
+    lobby_media: bool = False    # the lobby card is a picture with a caption (edit the caption, not the text)
 
 
 AUCTIONS: dict[int, Auction] = {}
@@ -2671,7 +2673,7 @@ async def auc_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "(DM only: owner, auctioneer and captains/VCs) and the unsold list PDF.\n\n"
         f"⚙️ {cmd('editauc')} — change tournament name, teams, purse, max / min players, base price, gap, timer, set pause.\n"
         f"🖼 {cmd('addfile')} [key] — change the GIFs / images. Keys: aucwelcome, aucregister, aucsets, aucintro, "
-        f"auclive, aucsold, aucunsold, auctrophy, aucplayer (picture for players with no profile photo). "
+        f"auclive, aucsold, aucunsold, auctrophy, auclobby (picture on the lobby card), aucplayer (picture for players with no profile photo). "
         f"Reply to a file with {cmd('addfile')} aucsold · {cmd('files')} lists every key.\n"
         f"🛡 Owner: {cmd('addsudo')} / {cmd('rmsudo')} / {cmd('sudo')} · {cmd('setlog')}")
 
@@ -5650,7 +5652,8 @@ def pool_people(a: Auction) -> list:
     return out
 
 
-def lobby_text(a: Auction, limit: int = 30) -> str:
+def lobby_text(a: Auction, limit: int = 30, compact: bool = False) -> str:
+    """compact = one line per team, no retained list (used when the card is a picture caption)."""
     caps = sum(1 for t in a.teams.values() if t.manager_username or t.manager_id)
     kind = ("📝 Registration (" + ("auto + manual" if a.reg_mode == "auto" else "manual") + ")"
             if a.mode == "reg" else "🔨 Only Auction")
@@ -5660,10 +5663,14 @@ def lobby_text(a: Auction, limit: int = 30) -> str:
         vc = person_label(t.vc_username, t.vc_name, t.vc_id)
         kept = [person_label(p.get("username"), p.get("name")) for p, _ in t.squad
                 if p.get("retained") and not same_player(p, t.vc_username, t.vc_id)]
-        row = (f"<b>{n}. {nm(t.name)}</b> · <code>{html.escape(t.code)}</code>\n"
-               f"    👑 {cap}  🎖 {vc}")
-        if kept:
-            row += "\n    🔒 " + ", ".join(kept)
+        if compact:
+            row = (f"<b>{n}. {nm(t.name)}</b> · <code>{html.escape(t.code)}</code> · 👑 {cap}"
+                   + (f" 🎖 {vc}" if (t.vc_username or t.vc_id) else ""))
+        else:
+            row = (f"<b>{n}. {nm(t.name)}</b> · <code>{html.escape(t.code)}</code>\n"
+                   f"    👑 {cap}  🎖 {vc}")
+            if kept:
+                row += "\n    🔒 " + ", ".join(kept)
         teams.append(row)
     pool = pool_people(a)
     names = " · ".join(person_label(p.get("username"), p.get("name")) for p in pool[:limit])
@@ -5681,17 +5688,27 @@ def lobby_text(a: Auction, limit: int = 30) -> str:
             f"👑 <b>FRANCHISES</b> · captains {caps}/{a.team_count}\n"
             f"<blockquote>{chr(10).join(teams) or '<i>No teams yet</i>'}</blockquote>\n"
             f"🏏 <b>PLAYER POOL</b> · {len(pool)}\n"
-            f"<blockquote>{names or ('<i>No players yet</i>' if not pool else f'{len(pool)} players')}</blockquote>"
+            f"{names or ('<i>No players yet</i>' if not pool else f'{len(pool)} players')}"
             f"{how}")
 
 
-def lobby_fit(a: Auction) -> str:
-    """The card, with fewer names listed if it would pass Telegram's message limit."""
-    for limit in (40, 20, 10, 0):
-        text = lobby_text(a, limit)
-        if len(fancy(text)) <= 4000:
-            break
-    return text
+def _vis_len(text: str) -> int:
+    """Length Telegram counts for a message / caption (visible text, UTF-16 units)."""
+    s = html.unescape(re.sub(r"<[^>]*>", "", fancy(text)))
+    return len(s.encode("utf-16-le")) // 2
+
+
+def lobby_fit(a: Auction, media: bool = False):
+    """The card, with fewer names listed if it would pass Telegram's limit. As a picture caption the
+    limit is 1024, so the team rows get compact too; returns None if even that doesn't fit."""
+    levels = (((False, 40), (False, 20), (False, 10), (True, 10), (True, 5), (True, 0)) if media
+              else ((False, 40), (False, 20), (False, 10), (False, 0)))
+    cap = 1000 if media else 4000
+    for compact, limit in levels:
+        text = lobby_text(a, limit, compact)
+        if _vis_len(text) <= cap:
+            return text
+    return None if media else text
 
 
 def lobby_keyboard(a: Auction):
@@ -5711,8 +5728,14 @@ async def post_lobby(bot, chat_id: int, a: Auction):
     """Send a new lobby card, pin it, then delete the previous one."""
     old = a.lobby_id
     a.lobby_at = time.time()  # set first: a failed send is retried next hour, not every 5 s
-    text = lobby_fit(a)
-    m = await say(bot, chat_id, text, reply_markup=lobby_keyboard(a))
+    text = lobby_fit(a, True) if find_media("lobby", chat_id) else None
+    m, sent = None, False
+    if text:  # picture saved with /addfile lobby: the card is the picture with the text as caption
+        m, sent = await send_media(bot, chat_id, "lobby", text, reply_markup=lobby_keyboard(a), strict=True)
+    if not m:
+        text = lobby_fit(a)
+        m = await say(bot, chat_id, text, reply_markup=lobby_keyboard(a))
+    a.lobby_media = sent
     a.lobby_id, LOBBY_SHOWN[chat_id] = m.message_id, text
     try:
         await bot.pin_chat_message(chat_id, m.message_id, disable_notification=True)
@@ -5743,13 +5766,27 @@ async def update_lobby(bot, chat_id: int):
     if not a or not a.lobby_id:
         return
     live = a.status == "lobby"
-    text = lobby_fit(a)
+    text = lobby_fit(a, a.lobby_media)
+    if text is None:  # the picture caption (1024 chars) can't hold the card any more
+        if live:
+            return await post_lobby(bot, chat_id, a)  # re-post it as a plain text card
+        try:  # auction started: just take the buttons off
+            await bot.edit_message_reply_markup(chat_id, a.lobby_id, reply_markup=None)
+        except Exception as e:
+            log.info("lobby buttons not removed: %s", e)
+        a.lobby_id = None
+        return
     if live and LOBBY_SHOWN.get(chat_id) == text:
         return
     try:
-        await bot.edit_message_text(fancy(text), chat_id=chat_id, message_id=a.lobby_id,
-                                    parse_mode=ParseMode.HTML,
-                                    reply_markup=lobby_keyboard(a) if live else None)
+        if a.lobby_media:
+            await bot.edit_message_caption(chat_id=chat_id, message_id=a.lobby_id,
+                                           caption=fancy(text), parse_mode=ParseMode.HTML,
+                                           reply_markup=lobby_keyboard(a) if live else None)
+        else:
+            await bot.edit_message_text(fancy(text), chat_id=chat_id, message_id=a.lobby_id,
+                                        parse_mode=ParseMode.HTML,
+                                        reply_markup=lobby_keyboard(a) if live else None)
     except Exception as e:
         if "not modified" not in str(e).lower():
             log.info("lobby update failed: %s", e)
