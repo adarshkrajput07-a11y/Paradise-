@@ -177,6 +177,7 @@ ALIASES.update({
     "aucintro": "auc_intro", "auclive": "auc_live", "aucbid": "auc_bid", "aucsold": "auc_sold",
     "aucunsold": "auc_unsold", "auctrophy": "auc_trophy", "aucplayer": "auc_player",
     "aucdefault": "auc_player", "aucnoprofile": "auc_player",
+    "auclobby": "auc_lobby",
     "1v1": "duel", "duel": "duel", "challenge": "duel",
     "teamlobby": "team_lobby", "teamarena": "team_arena", "captain": "captain",
     # Tournament mode media (/addfile tourwelcome ...)
@@ -204,7 +205,7 @@ KEY_HELP = ("0-6, wicket, duck, hattrick, fifty, century, 150, 200, welcome, gro
             "lobby, arena, bowling, facetheball, newbatter, newbowler, scorecard, potm, usercard, "
             "smriti, harmanpreet, jemimah, perry, bell (shop backgrounds), "
             "1v1, teamlobby, teamarena, captain, aucwelcome, aucregister, aucsets, aucintro, auclive, "
-            "aucbid, aucsold, aucunsold, auctrophy, aucplayer, tourwelcome, tourtable, tourlineup, "
+            "aucbid, aucsold, aucunsold, auctrophy, aucplayer, auclobby, tourwelcome, tourtable, tourlineup, "
             "tourstart, tourresult, toursuper, tourplayoffs, tourfinal, tourchampion, tourorange, "
             "tourpurple, tourmvp, tourrecords, bowlingsquad, battingsquad, striker, nonstriker, "
             "both_batter, ownerbat, partnership (fallback), partnership30, partnership50, partnership100, "
