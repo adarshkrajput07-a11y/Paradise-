@@ -3332,6 +3332,13 @@ async def register_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if chat.type != "private":  # in a group: only the auction of this group / its tournament group
         here = AUCTIONS.get(chat.id)
+        if here and not q:  # /register @Username | User_ID | reply: the host registers someone else
+            staff = is_host(here, update.effective_user.id) or is_sudo(update.effective_user.id)
+            replied = msg.reply_to_message and msg.reply_to_message.from_user
+            if ctx.args or (staff and replied and not replied.is_bot
+                            and replied.id != update.effective_user.id):
+                await staff_register(update, ctx, here, staff)
+                return ConversationHandler.END
         if here and here.mode and here.status == "lobby":  # lobby flow: register right in the group
             _ok, text = await lobby_join(ctx.bot, chat.id, update.effective_user)
             await rep(msg, text)
@@ -3962,8 +3969,9 @@ def queue_at_end(a: Auction, p: dict):
 def live_target(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """(username, uid, full_name) from '@Username' or from the replied-to message, else None."""
     arg = next((x for x in (ctx.args or []) if not x.isdigit() or int(x) > 100000), "")
-    if arg.isdigit():  # Telegram User ID
-        return "", int(arg), ""
+    bare = arg.lstrip("@")
+    if bare.isdigit() and int(bare) > 100000:  # Telegram User ID, with or without @
+        return "", int(bare), ""
     if arg:
         un = arg.lstrip("@").strip()
         return (un, None, "") if USER_RE.match(un) else None
@@ -5827,6 +5835,38 @@ async def lobby_join(bot, chat_id: int, user):
     except Exception as e:
         log.info("reg log failed: %s", e)
     return True, f"✅ {nm(r['name'])} registered for the auction!"
+
+
+async def staff_register(update: Update, ctx: ContextTypes.DEFAULT_TYPE, a: Auction, staff: bool):
+    """/register [@Username | User_ID] (or reply) - the auctioneer / sudo user registers a player."""
+    msg, chat_id = update.message, update.effective_chat.id
+    if not staff:
+        return await rep(msg, f"🚫 Only the <b>auctioneer</b> can register others. Send just {cmd('register')}.")
+    if a.status != "lobby":
+        return await rep(msg, f"🚫 The auction has started. Use {cmd('addaucpool')} [@Username].")
+    tgt = live_target(update, ctx)
+    if not tgt:
+        return await rep(msg, f"✍️ Usage: {cmd('register')} [@Username or User_ID]")
+    un, uid, full = tgt
+    if un and not uid:
+        uid, full = SEEN.get(chat_id, {}).get(un.lower(), (None, full))
+    elif uid and not full:
+        try:
+            u = (await ctx.bot.get_chat_member(chat_id, uid)).user
+            un, full = u.username or "", u.full_name
+        except Exception:
+            pass
+    who = person_label(un, full, uid)
+    if is_locked(a, un, uid):
+        return await rep(msg, f"🚫 {who} is already in a team.")
+    if any(same_player(p, un, uid) for p in pool_people(a)):
+        return await rep(msg, f"✅ {who} is already registered.")
+    a.players[uid or "u:" + un.lower()] = {"uid": uid, "username": un, "name": (full or un or f"ID {uid}")[:40],
+                                          "role": "PL", "base": None, "note": ""}
+    sync_reg_sets(a)
+    save_auctions(force=True)
+    await update_lobby(ctx.bot, chat_id)
+    await rep(msg, f"✅ {who} registered. 👥 Pool: <b>{len(pool_people(a))}</b>")
 
 
 async def auto_register(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
