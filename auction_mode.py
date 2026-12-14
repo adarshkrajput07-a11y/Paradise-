@@ -957,7 +957,8 @@ async def help_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"{cmd('retain')} / {cmd('unretain')} [Team_Code] [@Player] — retentions, the 1st is VC 🔒\n"
         f"{cmd('addaucpool')} [@Username] — add a player, mid-auction goes to the last set ➕\n"
         f"{cmd('addaucteam')} [Team_Name] — add a team any time before the start 🏟\n"
-        f"{cmd('addcap')} [Team_Code] [@Username / reply / User_ID] — set the team's captain 🧢\n"
+        f"{cmd('addcap')} [Team_Name or Code] [@Username / reply / User_ID] — add a team / set its captain 🧢\n"
+        f"{cmd('rmcap')} [Team_Name or Code] — remove a team 🗑\n"
         f"{cmd('addvc')} / {cmd('changevc')} [Team_Code] [@Username] — vice-captain 🎖 (e.g. /addvc ST @amit)\n"
         f"{cmd('teamcode')} — see / change team codes 🔖\n"
         f"{cmd('addset')} — add players: manually or import registered ones 📦\n"
@@ -1329,9 +1330,56 @@ async def captain_person(update: Update, ctx: ContextTypes.DEFAULT_TYPE, rest: l
     return None
 
 
+async def addcap_new_team(update: Update, ctx: ContextTypes.DEFAULT_TYPE, a: Auction, args: list):
+    """/addcap [Team_Name] [@Captain | User_ID | reply] when no such team exists yet: adds the team,
+    with its captain if one is named."""
+    if a.status != "lobby":
+        return await rep(update.message, "🚫 New teams can only be added before the auction starts.")
+    args = list(args)
+    tok = []
+    if args and (args[-1].startswith("@") or (args[-1].isdigit() and len(args[-1]) >= 5)):
+        tok = [args.pop()]
+    title = re.sub(r"[^\w \-'.&]", "", re.sub(r"[\s_]+", " ", " ".join(args))).strip()[:30]
+    if not title:
+        return await rep(update.message,
+            "🏟 <b>ADD A TEAM</b>\n"
+            f"{cmd('addcap')} [Team_Name] [@Captain or User_ID]\n"
+            f"Example: {cmd('addcap')} Mumbai_Indians @raj_k\n"
+            f"The captain is optional. Remove a team: {cmd('rmcap')} [Team_Name or Code]")
+    person = None
+    if tok or (update.message.reply_to_message and update.message.reply_to_message.from_user):
+        person = await captain_person(update, ctx, tok)
+        if isinstance(person, str):
+            return await rep(update.message, person)
+    if a.team_count and len(a.teams) >= a.team_count:
+        return await rep(update.message,
+            f"🚫 All <b>{a.team_count}</b> teams are added. {cmd('editauc')} teams [number] for more.")
+    if any(x.code and x.code.upper() == title.upper() for x in a.teams.values()):
+        return await rep(update.message, f"🚫 <code>{html.escape(title.upper())}</code> is already a team code. Pick another name.")
+    if person and is_locked(a, person[0], person[1]):
+        return await rep(update.message, "🚫 That person is already in a team.")
+    t = Team(name=title, budget=a.budget)
+    t.code = make_code(a.teams.values(), title)
+    a.teams[tkey(title)] = t
+    cap = ""
+    if person:
+        user, uid, name = person
+        t.manager_username, t.manager_id, t.manager_name = user, uid, name
+        drop_from_pool(a, user, uid)
+        cap = f"\n🧢 Captain: {person_label(user, name, uid)}"
+    save_auctions(force=True)
+    await update_lobby(ctx.bot, update.effective_chat.id)
+    n, total = len(a.teams), a.team_count
+    await rep(update.message,
+        f"✅ Team <b>{nm(t.name)}</b> added! 🏟\n🔖 Team code: <code>{html.escape(t.code)}</code>{cap}\n"
+        f"👥 Teams: <b>{n}/{total or '?'}</b>"
+        + ("" if person else f"\n🧢 Captain: {cmd('addcap')} {nm(t.code)} @Username")
+        + f"\n🗑 Wrong name? {cmd('rmcap')} {nm(t.code)}")
+
+
 async def addcap(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """/addcap [Team_Code] [@Username | User_ID | reply to his message] - sets a team's captain."""
-    a = await host_auction(update, lobby_only=False)
+    a = await host_auction(update, lobby_only=False, sudo_ok=True)
     if not a:
         return
     if a.status == "finished":
@@ -1347,9 +1395,8 @@ async def addcap(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     t, rest = resolve_team(a, args[0]), args[1:]
     if not t and len(args) >= 2:  # also accept: /addcap @raj_k MI
         t, rest = resolve_team(a, args[-1]), args[:-1]
-    if not t:
-        return await rep(update.message,
-            f"🚫 No team called <b>{nm(args[0])}</b>. Add it with {cmd('addaucteam')} [Team_Name] · see {cmd('teams')}.")
+    if not t:  # not an existing team: /addcap [Team_Name] [@Captain] adds the team (and its captain)
+        return await addcap_new_team(update, ctx, a, args)
     person = await captain_person(update, ctx, rest)
     if person is None:
         return await rep(update.message, usage)
@@ -1399,9 +1446,30 @@ async def removeteam(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await rep(update.message, f"🗑 Team <b>{nm(t.name)}</b> removed.")
 
 
+async def rmcap(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """/rmcap [Team_Name or Code] - removes a team (and its captain / vice-captain / retentions)
+    before the auction starts. Any sudo user may do it."""
+    a = await host_auction(update, sudo_ok=True)
+    if not a:
+        return
+    t = resolve_team(a, " ".join(ctx.args)) if ctx.args else None
+    if not t:
+        return await rep(update.message,
+            f"🗑 <b>REMOVE A TEAM</b>\n{cmd('rmcap')} [Team_Name or Code] · see {cmd('teams')}")
+    kept = sum(1 for _p, _ in t.squad)
+    a.teams.pop(tkey(t.name), None)
+    save_auctions(force=True)
+    await update_lobby(ctx.bot, update.effective_chat.id)
+    left = len(a.teams)
+    await rep(update.message,
+        f"🗑 Team <b>{nm(t.name)}</b> removed"
+        + (f" with its {kept} retained player(s)" if kept else "") + ".\n"
+        f"👥 Teams: <b>{left}/{a.team_count or '?'}</b> · add one with {cmd('addcap')} [Team_Name] [@Captain]")
+
+
 async def set_vc(update: Update, ctx: ContextTypes.DEFAULT_TYPE, change: bool):
     """/addvc and /changevc [Team_Name] [Username] - owner / auctioneer, also during the auction."""
-    a = await host_auction(update, lobby_only=False)
+    a = await host_auction(update, lobby_only=False, sudo_ok=True)
     if not a:
         return
     me = "changevc" if change else "addvc"
@@ -1442,7 +1510,7 @@ async def set_vc(update: Update, ctx: ContextTypes.DEFAULT_TYPE, change: bool):
 
 async def auccap(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """/auccap [Team_Name] @Username - change a team's captain (owner / auctioneer, also during the auction)."""
-    a = await host_auction(update, lobby_only=False)
+    a = await host_auction(update, lobby_only=False, sudo_ok=True)
     if not a:
         return
     if a.status == "finished":
@@ -1973,12 +2041,13 @@ def set_lines(a: Auction, sets) -> list:
     return lines
 
 
-async def host_auction(update: Update, lobby_only: bool = True):
-    """Auction for this group, only if the sender is the host/owner (and still in the lobby)."""
+async def host_auction(update: Update, lobby_only: bool = True, sudo_ok: bool = False):
+    """Auction for this group, only if the sender is the host/owner (and still in the lobby).
+    sudo_ok=True: any sudo user may do it (captains / retentions), not just the host."""
     a = await group_auction(update, create=True)
     if not a:
         return None
-    if not is_host(a, update.effective_user.id):
+    if not (is_host(a, update.effective_user.id) or (sudo_ok and is_sudo(update.effective_user.id))):
         await rep(update.message, "🚫 Only the <b>host</b> can do that.")
         return None
     if lobby_only and a.status != "lobby":
@@ -5652,7 +5721,20 @@ def pool_people(a: Auction) -> list:
     return out
 
 
-def lobby_text(a: Auction, limit: int = 30, compact: bool = False) -> str:
+POOL_PAGE = 20          # players shown on one page of the lobby card
+LOBBY_PAGE: dict = {}   # chat_id -> player pool page now open (0 = first)
+
+
+def pool_pages(a: Auction) -> int:
+    return max(1, (len(pool_people(a)) + POOL_PAGE - 1) // POOL_PAGE)
+
+
+def lobby_page(a: Auction, chat_id: int) -> int:
+    """The open page, kept in range when players leave the pool."""
+    return max(0, min(LOBBY_PAGE.get(chat_id, 0), pool_pages(a) - 1))
+
+
+def lobby_text(a: Auction, page: int = 0, compact: bool = False) -> str:
     """compact = one line per team, no retained list (used when the card is a picture caption)."""
     caps = sum(1 for t in a.teams.values() if t.manager_username or t.manager_id)
     kind = ("📝 Registration (" + ("auto + manual" if a.reg_mode == "auto" else "manual") + ")"
@@ -5673,9 +5755,11 @@ def lobby_text(a: Auction, limit: int = 30, compact: bool = False) -> str:
                 row += "\n    🔒 " + ", ".join(kept)
         teams.append(row)
     pool = pool_people(a)
-    names = " · ".join(person_label(p.get("username"), p.get("name")) for p in pool[:limit])
-    if len(pool) > limit:
-        names += f"  <i>+{len(pool) - limit} more</i>"
+    pages = pool_pages(a)
+    start = page * POOL_PAGE
+    names = "\n".join(f"{n}. {person_label(p.get('username'), p.get('name'), p.get('uid'))}"
+                      for n, p in enumerate(pool[start:start + POOL_PAGE], start + 1))
+    page_tag = f" · page {page + 1}/{pages}" if pages > 1 else ""
     filled = round(10 * min(len(a.teams) / max(a.team_count, 1), 1))
     how = ""
     if a.mode == "reg":
@@ -5687,8 +5771,8 @@ def lobby_text(a: Auction, limit: int = 30, compact: bool = False) -> str:
             f"💰 Purse <b>{a.budget}</b> · 💎 Base <b>{a.default_base}</b></blockquote>\n"
             f"👑 <b>FRANCHISES</b> · captains {caps}/{a.team_count}\n"
             f"<blockquote>{chr(10).join(teams) or '<i>No teams yet</i>'}</blockquote>\n"
-            f"🏏 <b>PLAYER POOL</b> · {len(pool)}\n"
-            f"{names or ('<i>No players yet</i>' if not pool else f'{len(pool)} players')}"
+            f"🏏 <b>PLAYER POOL</b> · {len(pool)}{page_tag}\n"
+            f"{names or '<i>No players yet</i>'}"
             f"{how}")
 
 
@@ -5698,23 +5782,27 @@ def _vis_len(text: str) -> int:
     return len(s.encode("utf-16-le")) // 2
 
 
-def lobby_fit(a: Auction, media: bool = False):
-    """The card, with fewer names listed if it would pass Telegram's limit. As a picture caption the
-    limit is 1024, so the team rows get compact too; returns None if even that doesn't fit."""
-    levels = (((False, 40), (False, 20), (False, 10), (True, 10), (True, 5), (True, 0)) if media
-              else ((False, 40), (False, 20), (False, 10), (False, 0)))
+def lobby_fit(a: Auction, media: bool = False, page: int = 0):
+    """The card for one pool page. As a picture caption the limit is 1024, so the team rows get
+    compact if needed; returns None if even that doesn't fit. Every page is measured, so turning
+    pages never switches the card between picture and text."""
     cap = 1000 if media else 4000
-    for compact, limit in levels:
-        text = lobby_text(a, limit, compact)
-        if _vis_len(text) <= cap:
-            return text
-    return None if media else text
+    for compact in (False, True):
+        texts = [lobby_text(a, n, compact) for n in range(pool_pages(a))]
+        if all(_vis_len(t) <= cap for t in texts):
+            return texts[page]
+    return None if media else texts[page]
 
 
-def lobby_keyboard(a: Auction):
+def lobby_keyboard(a: Auction, page: int = 0):
     rows = []
     if a.mode == "reg" and a.reg_open:
         rows.append([Btn("🏏 " + sc("enter as player"), style="success", callback_data="lb:join")])
+    pages = pool_pages(a)
+    if pages > 1:
+        rows.append([Btn("⬅️ " + sc("prev"), callback_data=f"lb:pg:{(page - 1) % pages}"),
+                     Btn(f"{page + 1}/{pages}", callback_data=f"lb:pg:{page}"),
+                     Btn(sc("next") + " ➡️", callback_data=f"lb:pg:{(page + 1) % pages}")])
     rows.append([Btn("▶️ " + sc("start auction"), style="primary", callback_data="lb:start"),
                  Btn("🔄 " + sc("refresh"), style="primary", callback_data="lb:ref")])
     rows.append([Btn("✖️ " + sc("cancel auction"), style="danger", callback_data="lb:cancel")])
@@ -5728,13 +5816,14 @@ async def post_lobby(bot, chat_id: int, a: Auction):
     """Send a new lobby card, pin it, then delete the previous one."""
     old = a.lobby_id
     a.lobby_at = time.time()  # set first: a failed send is retried next hour, not every 5 s
-    text = lobby_fit(a, True) if find_media("lobby", chat_id) else None
+    page = lobby_page(a, chat_id)
+    text = lobby_fit(a, True, page) if find_media("lobby", chat_id) else None
     m, sent = None, False
     if text:  # picture saved with /addfile lobby: the card is the picture with the text as caption
-        m, sent = await send_media(bot, chat_id, "lobby", text, reply_markup=lobby_keyboard(a), strict=True)
+        m, sent = await send_media(bot, chat_id, "lobby", text, reply_markup=lobby_keyboard(a, page), strict=True)
     if not m:
-        text = lobby_fit(a)
-        m = await say(bot, chat_id, text, reply_markup=lobby_keyboard(a))
+        text = lobby_fit(a, page=page)
+        m = await say(bot, chat_id, text, reply_markup=lobby_keyboard(a, page))
     a.lobby_media = sent
     a.lobby_id, LOBBY_SHOWN[chat_id] = m.message_id, text
     try:
@@ -5766,7 +5855,8 @@ async def update_lobby(bot, chat_id: int):
     if not a or not a.lobby_id:
         return
     live = a.status == "lobby"
-    text = lobby_fit(a, a.lobby_media)
+    page = lobby_page(a, chat_id)
+    text = lobby_fit(a, a.lobby_media, page)
     if text is None:  # the picture caption (1024 chars) can't hold the card any more
         if live:
             return await post_lobby(bot, chat_id, a)  # re-post it as a plain text card
@@ -5782,11 +5872,11 @@ async def update_lobby(bot, chat_id: int):
         if a.lobby_media:
             await bot.edit_message_caption(chat_id=chat_id, message_id=a.lobby_id,
                                            caption=fancy(text), parse_mode=ParseMode.HTML,
-                                           reply_markup=lobby_keyboard(a) if live else None)
+                                           reply_markup=lobby_keyboard(a, page) if live else None)
         else:
             await bot.edit_message_text(fancy(text), chat_id=chat_id, message_id=a.lobby_id,
                                         parse_mode=ParseMode.HTML,
-                                        reply_markup=lobby_keyboard(a) if live else None)
+                                        reply_markup=lobby_keyboard(a, page) if live else None)
     except Exception as e:
         if "not modified" not in str(e).lower():
             log.info("lobby update failed: %s", e)
@@ -5816,6 +5906,10 @@ async def on_lobby(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if key == "join":
         ok, text = await lobby_join(ctx.bot, chat.id, user)
         await q.answer(re.sub(r"<[^>]+>|[\x01\x02]", "", text)[:190], show_alert=True)
+        return await update_lobby(ctx.bot, chat.id)
+    if key == "pg":  # anyone can turn the player pool pages
+        LOBBY_PAGE[chat.id] = int(q.data.split(":")[2])
+        await q.answer()
         return await update_lobby(ctx.bot, chat.id)
     if key == "ref":
         await q.answer(sc("🔄 refreshed"))
@@ -5970,7 +6064,7 @@ async def team_person(update: Update, ctx: ContextTypes.DEFAULT_TYPE, command: s
 
 async def addauccap(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """/addauccap [Team_Name] [@Captain | User_ID] - creates the team if needed and sets its captain."""
-    a = await host_auction(update)
+    a = await host_auction(update, sudo_ok=True)
     if not a:
         return
     got = await team_person(update, ctx, "addauccap", "[Team_Name]")
@@ -6004,7 +6098,7 @@ async def addauccap(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 async def retain(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """/retain [Team_Code] [@Player | User_ID] - the 1st retention becomes the vice-captain."""
-    a = await host_auction(update)
+    a = await host_auction(update, sudo_ok=True)
     if not a:
         return
     if not a.retentions:
@@ -6048,7 +6142,7 @@ async def retain(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 async def unretain(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """/unretain [Team_Code] [@Player | User_ID] - undo a retention."""
-    a = await host_auction(update)
+    a = await host_auction(update, sudo_ok=True)
     if not a:
         return
     got = await team_person(update, ctx, "unretain", "[Team_Code]")
@@ -6346,6 +6440,7 @@ def register(app: Application, owner_ids, in_auction_chat, media_lookup=None, ga
     in_auc = _InAuction()
     app.add_handler(CommandHandler(["createteam", "addteam"], addteam, filters=in_auc))  # old one-step way
     app.add_handler(CommandHandler("addcap", addcap, filters=in_auc))
+    app.add_handler(CommandHandler("rmcap", rmcap, filters=in_auc))
     app.add_handler(CommandHandler("addaucteam", addaucteam))
     app.add_handler(CommandHandler("addvc", addvc, filters=in_auc))
     app.add_handler(CommandHandler("teamcode", teamcode, filters=in_auc))
