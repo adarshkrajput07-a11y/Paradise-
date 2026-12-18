@@ -426,6 +426,7 @@ class Auction:
     custom_groups: dict = field(default_factory=dict)  # set number -> {"title", "players"}
     title: str = TOURNAMENT                          # fixed: the one tournament this bot runs
     host_name: str = ""
+    co_hosts: list = field(default_factory=list)     # extra auctioneers added with /addauctioneer: [{id, name, username}]
     unsold: list = field(default_factory=list)       # players nobody bid for
     photo_ids: dict = field(default_factory=dict)    # player uid -> profile photo file_id ("" = none)
     ended_early: bool = False
@@ -815,18 +816,26 @@ async def group_auction(update: Update, create=False):
     if chat.type == "private":
         await rep(update.message, "👥 Please use this command in your <b>group</b>.")
         return None
-    if create and not is_sudo(update.effective_user.id):
+    a = AUCTIONS.get(chat.id)
+    if create and not is_sudo(update.effective_user.id) and not (a and is_host(a, update.effective_user.id)):
         await rep(update.message, NO_SUDO)
         return None
-    a = AUCTIONS.get(chat.id)
     if not a and create:
         a = AUCTIONS[chat.id] = Auction(host=update.effective_user.id,
                                         host_name=update.effective_user.full_name)
     return a
 
 
+def is_co_host(a: Auction, user_id: int) -> bool:
+    """An extra auctioneer added by the auctioneer with /addauctioneer (no sudo needed)."""
+    return any(c.get("id") == user_id for c in (a.co_hosts or []))
+
+
 def is_host(a: Auction, user_id: int) -> bool:
-    """The auctioneer who started this auction, or the owner - and they must still have sudo."""
+    """The auctioneer who started this auction (still needs sudo), the owner, or a co-auctioneer
+    added with /addauctioneer. All of them can use every auction command."""
+    if is_co_host(a, user_id):
+        return True
     return is_sudo(user_id) and (user_id == a.host or is_owner(user_id))
 
 
@@ -970,6 +979,7 @@ async def help_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"{cmd('setorder')} 1 2 5 4 — choose which sets are auctioned first 🔀\n"
         f"{cmd('auccap')} [Team_Name] @Username — change a team's captain 👑\n"
         f"{cmd('changeauctionner')} [Username] — hand the auction to another auctioneer 👑 (the owner can do it any time)\n"
+        f"{cmd('addauctioneer')} [@Username] — add another auctioneer with full command access 👑 · {cmd('rmauctioneer')} · {cmd('auctioneers')}\n"
         f"{cmd('removesquad')} [Team_Code] [Player_Number] — remove a player from a saved squad (numbers from /squad) 🗑\n"
         f"{cmd('starttrade')} / {cmd('endtrade')} — open / close the trade window between teams after the auction 🔁 (captains &amp; VCs use {cmd('trade')} in the bot's DM)\n"
         f"{cmd('editauc')} — change base price, gap, timer, players... ⚙️\n"
@@ -3076,6 +3086,105 @@ async def find_user_by_username(bot, a: Auction, chat_id: int, username: str):
     return None
 
 
+async def _pick_person(update: Update, ctx, a: Auction, usage: str):
+    """Shared by /addauctioneer and /rmauctioneer: reply, @username or User_ID -> (id, name, username)."""
+    chat_id, msg = update.effective_chat.id, update.message
+    if msg.reply_to_message and msg.reply_to_message.from_user and not ctx.args:
+        u = msg.reply_to_message.from_user
+        if u.is_bot:
+            await rep(msg, "🤖 A bot can't be an auctioneer.")
+            return None
+        return u.id, u.full_name, (u.username or "")
+    if ctx.args:
+        raw = ctx.args[0].lstrip("@")
+        if raw.lstrip("-").isdigit():
+            uid = int(raw)
+            for c in a.co_hosts:
+                if c.get("id") == uid:
+                    return uid, c.get("name") or str(uid), c.get("username") or ""
+            return uid, str(uid), ""
+        if USER_RE.match(raw):
+            found = await find_user_by_username(ctx.bot, a, chat_id, raw)
+            if found:
+                return found[0], found[1], raw
+            for c in a.co_hosts:
+                if (c.get("username") or "").lower() == raw.lower() and c.get("id"):
+                    return c["id"], c.get("name") or "@" + raw, raw
+            await rep(msg, f"🤷 I haven't seen {nm('@' + raw)} in this group yet. Ask them to send a "
+                           f"message here, or reply to their message with the command.")
+            return None
+    await rep(msg, usage)
+    return None
+
+
+async def addauctioneer(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """/addauctioneer [@Username | User_ID] (or reply): the current auctioneer adds another auctioneer
+    who can then use ALL the auction commands. No sudo needed for the new auctioneer."""
+    chat_id, msg = update.effective_chat.id, update.message
+    if update.effective_chat.type == "private":
+        return await rep(msg, "👥 Please use this command in your <b>group</b>.")
+    a = AUCTIONS.get(chat_id)
+    if not a:
+        return await rep(msg, "🤷 There is no auction in this group.")
+    if not is_host(a, update.effective_user.id):
+        return await rep(msg, "🚫 Only the <b>auctioneer</b> can add another auctioneer.")
+    usage = (f"👑 <b>ADD AUCTIONEER</b>\n{cmd('addauctioneer')} [@Username]\n"
+             f"Example: {cmd('addauctioneer')} {nm('@raj_k')}\n"
+             f"<i>or reply to their message with the command</i>\n"
+             f"📋 {cmd('auctioneers')} — list · {cmd('rmauctioneer')} — remove")
+    got = await _pick_person(update, ctx, a, usage)
+    if not got:
+        return
+    uid, name, user = got
+    if uid == a.host or is_co_host(a, uid):
+        return await rep(msg, "😅 They are already an auctioneer here.")
+    a.co_hosts.append({"id": uid, "name": name, "username": user})
+    save_auctions(force=True)
+    await rep(msg, f"✅ <b>New auctioneer added!</b> 👑\n<blockquote>{nm(name or '@' + user)} can now use "
+                   f"<b>all</b> auction commands in this group.</blockquote>\n"
+                   f"📋 {cmd('auctioneers')} · 🗑 {cmd('rmauctioneer')}")
+
+
+async def rmauctioneer(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """/rmauctioneer [@Username | User_ID] (or reply): remove a co-auctioneer."""
+    chat_id, msg = update.effective_chat.id, update.message
+    if update.effective_chat.type == "private":
+        return await rep(msg, "👥 Please use this command in your <b>group</b>.")
+    a = AUCTIONS.get(chat_id)
+    if not a:
+        return await rep(msg, "🤷 There is no auction in this group.")
+    if not is_host(a, update.effective_user.id):
+        return await rep(msg, "🚫 Only the <b>auctioneer</b> can remove an auctioneer.")
+    got = await _pick_person(update, ctx, a,
+                             f"🗑 Usage: {cmd('rmauctioneer')} [@Username]  ·  📋 {cmd('auctioneers')}")
+    if not got:
+        return
+    uid, name, user = got
+    if uid == a.host:
+        return await rep(msg, f"🚫 That's the main auctioneer. Use {cmd('changeauctioneer')} to hand over.")
+    entry = next((c for c in a.co_hosts if c.get("id") == uid), None)
+    if not entry:
+        return await rep(msg, f"🤷 {nm(name or '@' + user)} isn't an added auctioneer. See {cmd('auctioneers')}.")
+    a.co_hosts.remove(entry)
+    save_auctions(force=True)
+    await rep(msg, f"🗑 {nm(entry.get('name') or '@' + (entry.get('username') or ''))} "
+                   "is no longer an auctioneer.")
+
+
+async def auctioneers_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """/auctioneers - who can run this auction."""
+    msg = update.message
+    a = AUCTIONS.get(update.effective_chat.id)
+    if not a:
+        return await rep(msg, "🤷 There is no auction in this group.")
+    lines = ["👑 <b>AUCTIONEERS</b>", f"1. {nm(a.host_name or a.host)} <i>(main)</i>"]
+    for n, c in enumerate(a.co_hosts, 2):
+        lines.append(f"{n}. {nm(c.get('name') or ('@' + c.get('username', '')) or c.get('id'))}")
+    if not a.co_hosts:
+        lines.append(f"\n📭 No extra auctioneers. {cmd('addauctioneer')} [@Username]")
+    await rep(msg, "\n".join(lines))
+
+
 async def changeauctioneer(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """/changeauctionner [Username] (or reply to the new auctioneer's message): hand the auction over.
     The current auctioneer or the bot owner can do it; the owner at any time (lobby, running, paused,
@@ -3108,7 +3217,7 @@ async def changeauctioneer(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                               f"message here, or reply to their message with {cmd('changeauctionner')}.")
     if tid == a.host:
         return await rep(msg, "😅 They are already the auctioneer.")
-    if not is_sudo(tid):
+    if not is_sudo(tid) and not is_co_host(a, tid):
         return await rep(msg, f"🚫 {nm(tname or '@' + tuser)} needs <b>sudo</b> to run an auction. "
                               f"The owner can add them with {cmd('addsudo')} first.")
     old = a.host_name or "the previous auctioneer"
@@ -5617,7 +5726,7 @@ async def _deliver_reports(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int):
     # (the PDFs are NOT posted in the group - DMs only)
     # who gets the DM copies: owner(s), auctioneer, every captain and vice-captain
     people, missed = {}, []
-    for uid in set(OWNER_IDS) | {OWNER_ID, a.host}:
+    for uid in set(OWNER_IDS) | {OWNER_ID, a.host} | {c.get("id") for c in a.co_hosts}:
         if uid:
             people[uid] = "owner / auctioneer"
     for t in a.teams.values():
@@ -6451,6 +6560,9 @@ def register(app: Application, owner_ids, in_auction_chat, media_lookup=None, ga
     app.add_handler(CommandHandler("setorder", setorder, filters=in_auc))
     app.add_handler(CommandHandler("auccap", auccap, filters=in_auc))
     app.add_handler(CommandHandler(["changeauctionner", "changeauctioneer"], changeauctioneer))
+    app.add_handler(CommandHandler("addauctioneer", addauctioneer))
+    app.add_handler(CommandHandler("rmauctioneer", rmauctioneer))
+    app.add_handler(CommandHandler("auctioneers", auctioneers_cmd))
     app.add_handler(CommandHandler("removesquad", removesquad))
     app.add_handler(CommandHandler("deltour", deltour))
     app.add_handler(CommandHandler("squadsize", squadsize))
