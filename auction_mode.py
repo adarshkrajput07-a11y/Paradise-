@@ -3202,41 +3202,50 @@ async def rmauctioneer(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 
 async def auctioncard(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    """/auctioncard - preview the player card that is posted for every lot (same picture order and
-    text as the live auction). Uses the next player in line, or a sample player. Nothing is changed."""
+    """/auctioncard - shows YOUR auction card (name, role, base price, set and your Telegram profile
+    picture), built exactly like the card posted for every lot. Nothing in the auction is changed."""
     chat_id, msg = update.effective_chat.id, update.message
     if update.effective_chat.type == "private":
         return await rep(msg, "👥 Please use this command in your <b>group</b>.")
     a = AUCTIONS.get(chat_id)
     if not a:
         return await rep(msg, "🤷 There is no auction in this group.")
-    if not (is_host(a, update.effective_user.id) or is_sudo(update.effective_user.id)):
-        return await rep(msg, "🚫 Only the <b>auctioneer</b> or the bot owner can do that.")
-    # pick the player to show: the lot on the block, else the next in line, else a sample
-    src_set, player = None, None
-    if a.current and a.sets and a.set_idx < len(a.sets):
-        src_set, player = a.sets[a.set_idx], a.current
+    # the card of the person who typed the command: his registered entry if he has one (role, base,
+    # set, lot number), otherwise built from his Telegram profile - with his own profile picture
+    u = update.effective_user
+    uname = (u.username or "").lower()
+
+    def mine(x) -> bool:
+        return bool(x) and ((x.get("uid") and x.get("uid") == u.id)
+                            or (uname and (x.get("username") or "").lower() == uname))
+
+    player, src_set, pos = None, None, 0
+    if a.current and mine(a.current):
+        player, src_set = a.current, (a.sets[a.set_idx] if a.sets and a.set_idx < len(a.sets) else None)
+        pos = (src_set["total"] - len(src_set["queue"]) - 1) if src_set else 0
     if not player:
-        pools = [a.sets[a.set_idx:]] if a.sets else []
-        pools += [a.custom_sets, a.reg_sets]
-        for pool in pools:
+        for pool in ([a.sets[a.set_idx:]] if a.sets else []) + [a.custom_sets, a.reg_sets]:
             for st in pool:
-                if st.get("queue"):
-                    src_set, player = st, st["queue"][0]
+                for i, x in enumerate(st.get("queue", [])):
+                    if mine(x):
+                        player, src_set, pos = x, st, i
+                        break
+                if player:
                     break
             if player:
                 break
-    if player:
-        live = bool(a.current) and player is a.current  # on the block: already taken out of the queue
-        player = dict(player)
-        player["role"] = norm_role(player)
-        player.setdefault("base", a.default_base)
-        queue = list(src_set["queue"]) if live else list(src_set["queue"][1:])
-        total = max(src_set.get("total") or 0, len(queue) + 1)
+    if not player:
+        player = next((x for x in a.players.values() if mine(x)), None)
+    player = dict(player) if player else {"name": u.full_name, "username": u.username or "", "role": "PL"}
+    player["uid"] = u.id
+    player["name"] = player.get("name") or u.full_name
+    player["role"] = norm_role(player)
+    player["base"] = player.get("base") or a.default_base
+    if src_set:
+        total = max(src_set.get("total") or 0, pos + 1)
         view_set = {"name": src_set.get("name", "Set 1"), "num": src_set.get("num", 0),
-                    "queue": queue, "total": total, "announced": True}
+                    "queue": [None] * (total - pos - 1), "total": total, "announced": True}
     else:
-        player = {"name": "Sample Player", "role": "PL", "base": a.default_base, "username": "", "id": 1}
         view_set = {"name": "Set 1", "num": 0, "queue": [], "total": 1, "announced": True}
     # a throw-away copy of the auction: the real one is never touched
     v = dataclasses.replace(a, current=player, sets=[view_set], set_idx=0, bid=0, bidder=None,
