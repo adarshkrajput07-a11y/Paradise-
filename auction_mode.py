@@ -391,6 +391,7 @@ class Team:
     vc_username: str = ""
     vc_id: int | None = None
     vc_name: str = ""
+    bidders: list = field(default_factory=list)  # extra bidders (/addbidder): [{"username","id","name"}] - bid only, not in the squad
     logo: str = ""  # Telegram file_id of the team logo (set before), shown on the saved squad
 
 
@@ -947,6 +948,22 @@ def find_team(a: Auction, user):
     return None, None
 
 
+def find_bidder_team(a: Auction, user):
+    """Team this user may BID for: his own team as captain / vice-captain, or a team he was added to
+    with /addbidder. Bidders are bid-only: they never change the captain, VC or squad."""
+    t, _role = find_team(a, user)
+    if t:
+        return t
+    un = (user.username or "").lower()
+    for t in a.teams.values():
+        for e in t.bidders:
+            if e.get("id") == user.id or (un and (e.get("username") or "").lower() == un
+                                          and e.get("id") in (None, user.id)):
+                e["id"], e["name"] = user.id, user.full_name
+                return t
+    return None
+
+
 def people_line(t: Team) -> str:
     vc = nm("@" + t.vc_username) if t.vc_username else "—"
     cap = (nm("@" + t.manager_username) if t.manager_username
@@ -971,6 +988,7 @@ async def help_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"{cmd('addcap')} [Team_Name or Code] [@Username / reply / User_ID] — add a team / set its captain 🧢\n"
         f"{cmd('rmcap')} [Team_Name or Code] — remove a team 🗑\n"
         f"{cmd('addvc')} / {cmd('changevc')} [Team_Code] [@Username] — vice-captain 🎖 (e.g. /addvc ST @amit)\n"
+        f"{cmd('addbidder')} / {cmd('rmbidder')} [Team_Code] [@Username] — who may bid for a team (squad unchanged) 🎟\n"
         f"{cmd('teamcode')} — see / change team codes 🔖\n"
         f"{cmd('addset')} — add players: manually or import registered ones 📦\n"
         f"{cmd('openreg')} / {cmd('closereg')} — players land in the sets the moment they register 📝\n"
@@ -1517,6 +1535,70 @@ async def set_vc(update: Update, ctx: ContextTypes.DEFAULT_TYPE, change: bool):
         f"✅ Vice-captain of <b>{nm(t.name)}</b> "
         + (f"changed: {nm('@' + old)} ➜ {nm('@' + user)}" if change else f"is {nm('@' + user)}")
         + " 🎖\n💡 Manager and vice-captain can both bid for the team.")
+
+
+async def _bidder_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE, add: bool):
+    """/addbidder and /rmbidder [Team_Code] [@Username]: who may bid for a team. Only the bidding
+    right changes - the captain, vice-captain and squad of the team stay exactly as they are."""
+    a = await host_auction(update, lobby_only=False, sudo_ok=True)
+    if not a:
+        return
+    me = "addbidder" if add else "rmbidder"
+    msg = update.message
+    if a.status == "finished":
+        return await rep(msg, "🚫 The auction is over.")
+    args = list(ctx.args or [])
+    parsed = parse_team_args(args, a)
+    if not parsed:
+        t = resolve_team(a, " ".join(args)) if args else None
+        if t and not add:  # /rmbidder ST -> list the team's extra bidders
+            who = "\n".join(f"• {nm('@' + e['username'])}" for e in t.bidders) or "— none —"
+            return await rep(msg, f"🎟 <b>BIDDERS of {nm(t.name)}</b>\n<blockquote>{who}</blockquote>"
+                                  f"🗑 {cmd(me)} [Team_Code] [@Username]")
+        return await rep(msg,
+            f"🎟 <b>{'ADD' if add else 'REMOVE'} BIDDER</b>\n"
+            f"{cmd(me)} [Team_Code] [@Username]\n"
+            f"Example: {cmd(me)} ST @amit_s\n📋 {cmd('teams')}\n"
+            "<i>A bidder can only bid for the team — captain, vice-captain and squad don't change.</i>")
+    name, user = parsed
+    t = resolve_team(a, name)
+    if not t:
+        return await rep(msg, f"🚫 No team called <b>{nm(name)}</b>. See {cmd('teams')}.")
+    low = user.lower()
+    entry = next((e for e in t.bidders if (e.get("username") or "").lower() == low), None)
+    if add:
+        other, role = who_has(a, user)
+        if other is t:
+            return await rep(msg, f"😅 {nm('@' + user)} is already the {role} of <b>{nm(t.name)}</b> "
+                                  "and can bid.")
+        if other:
+            return await rep(msg, f"🚫 {nm('@' + user)} is already the {role} of <b>{nm(other.name)}</b>.")
+        for ot in a.teams.values():
+            if any((e.get("username") or "").lower() == low for e in ot.bidders):
+                return await rep(msg, f"🚫 {nm('@' + user)} already bids for <b>{nm(ot.name)}</b>. "
+                                      f"Remove them first with {cmd('rmbidder')}.")
+        e = {"username": user, "id": None, "name": ""}
+        seen = SEEN.get(update.effective_chat.id, {}).get(low)
+        if seen:
+            e["id"], e["name"] = seen
+        t.bidders.append(e)
+        save_auctions(force=True)
+        return await rep(msg, f"✅ {nm('@' + user)} can now <b>bid for {nm(t.name)}</b> 🎟\n"
+                              "<i>Captain, vice-captain and squad are unchanged.</i>")
+    if not entry:
+        return await rep(msg, f"🤷 {nm('@' + user)} isn't an extra bidder of <b>{nm(t.name)}</b>.")
+    t.bidders.remove(entry)
+    save_auctions(force=True)
+    await rep(msg, f"🗑 {nm('@' + user)} can no longer bid for <b>{nm(t.name)}</b>.\n"
+                   "<i>Captain, vice-captain and squad are unchanged.</i>")
+
+
+async def addbidder(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await _bidder_cmd(update, ctx, add=True)
+
+
+async def rmbidder(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await _bidder_cmd(update, ctx, add=False)
 
 
 async def auccap(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -4048,9 +4130,9 @@ async def do_bid(ctx, chat_id: int, user, amount: int):
     if a.paused:
         return f"⏸ <b>The auction is paused.</b> Wait for the host to {cmd('resumeauction')}."
     remember_user(chat_id, user)
-    t, _role = find_team(a, user)  # manager OR vice-captain can bid for the team
+    t = find_bidder_team(a, user)  # captain, vice-captain or an added bidder (/addbidder)
     if not t:
-        return "🚫 <b>Only team managers and vice-captains can bid.</b>"
+        return "🚫 <b>Only captains, vice-captains and added bidders can bid.</b>"
     if len(t.squad) >= a.squad_size:
         return "✅ <b>Your squad is full.</b>"
     if tkey(t.name) == a.bidder:
@@ -6598,6 +6680,8 @@ def register(app: Application, owner_ids, in_auction_chat, media_lookup=None, ga
     app.add_handler(CommandHandler("rmcap", rmcap, filters=in_auc))
     app.add_handler(CommandHandler("addaucteam", addaucteam))
     app.add_handler(CommandHandler("addvc", addvc, filters=in_auc))
+    app.add_handler(CommandHandler("addbidder", addbidder, filters=in_auc))
+    app.add_handler(CommandHandler("rmbidder", rmbidder, filters=in_auc))
     app.add_handler(CommandHandler("teamcode", teamcode, filters=in_auc))
     app.add_handler(CommandHandler("skip", skip_cmd, filters=in_auc))
     app.add_handler(CommandHandler("next", next_cmd, filters=in_auc))
