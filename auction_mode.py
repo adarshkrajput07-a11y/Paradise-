@@ -3262,8 +3262,6 @@ async def auctioncard(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             break
     if not sent:
         await send_media(ctx.bot, chat_id, "lot", lot_text(v), reply_markup=bid_keyboard(v, chat_id))
-    await rep(msg, "👆 <b>This is the card</b> every player gets when he comes up for bidding.\n"
-                   "<i>Preview only — no bid is open.</i>")
 
 
 async def purse(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
